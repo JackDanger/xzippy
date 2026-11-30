@@ -70,7 +70,9 @@ pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>
     }
 }
 
-/// Native-loving route (feature-gated): the LZMA2 native chunk orchestrator.
+/// Native-loving route (feature-gated): the persistent-state LZMA2
+/// orchestration — one LZMA state flowing across chunk boundaries, in the
+/// shape the `lzma-rust2` reference writer streams.
 #[cfg(feature = "native-lzma2-encode")]
 pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
     let props_byte = dict_size_to_props_byte(dict_size);
@@ -78,7 +80,7 @@ pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, 
     // the decoder (rounded up from the request), so the match finder never
     // reaches past what the receiving side holds.
     let effective_dict = props_byte_to_dict_size(props_byte)?;
-    match lzma2::encode_chunk_stream(input, CHUNK_PROPS_BYTE, None, effective_dict) {
+    match lzma2::encode_lzma2_stream_persistent(input, CHUNK_PROPS_BYTE, effective_dict) {
         Ok(stream) => Ok((vec![props_byte], stream)),
         // The native orchestrator accepts every input encode_7z can be
         // handed (its only rejections are props-byte shapes; the element

@@ -2,5 +2,6 @@
 
 pub mod fixtures;
 pub mod native_encode;
+pub mod native_persistent;
 pub mod oracle;
 pub mod round_trip;
