@@ -27,6 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # xzippy depends on sibling lazippy by path; CI needs it beside the
+      # checkout just like the 7zippy umbrella does.
+      - name: Checkout sibling crates
+        run: bash scripts/checkout_siblings.sh
+
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
         with:
