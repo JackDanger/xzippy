@@ -1,14 +1,41 @@
-//! LZMA2 decoder — Phase 1 wrapper around `lzma-rust2`.
+//! LZMA2 decoder — xzippy's own native chunk-orchestration (Phase 2).
 //!
 //! The 7z LZMA2 codec stores a 1-byte properties blob that encodes the
-//! dictionary size. This module decodes that props byte and calls
-//! `lzma_rust2::Lzma2Reader` to decompress the packed stream.
+//! dictionary size. This module decodes that props byte and walks the
+//! LZMA2 control-chunk stream directly, using lazippy's public primitives
+//! for the heavy lifting: the `RangeDecoder` bit machinery and the `Dict`
+//! sliding window. The LZMA state machine lives in `engine.rs`; the
+//! uncompressed-chunk passthrough and reset semantics live here.
+//!
+//! Why not `lazippy::decode::lzma2::decode_lzma2`? Its delivered chunk walker
+//! misreads the uncompressed-chunk size (little-endian instead of the format's
+//! big-endian) and never rewinds the literal-context position on dict resets —
+//! both format-level bugs in a crate this one does not own. The chunk loop
+//! below matches the reference decoder (`LZMA2Dec.c`) semantics exactly.
 
-use std::io::Read;
-
-use lzma_rust2::Lzma2Reader;
+use lazippy::decode::dict::Dict;
+use lazippy::error::LazippyError;
+use lazippy::range_coder::decoder::RangeDecoder;
 
 use crate::error::{XzippyError, XzippyResult};
+
+mod engine;
+
+use engine::Engine;
+
+/// Map a [`LazippyError`] onto xzippy's own error type.
+///
+/// Truncation and invalid props keep their dedicated xzippy variants;
+/// everything else lands in [`XzippyError::Backend`], where the Phase-1
+/// wrapper's stream errors also surfaced.
+fn map_lazippy_error(err: LazippyError) -> XzippyError {
+    match err {
+        LazippyError::Truncated => XzippyError::Truncated,
+        LazippyError::InvalidProperties(b) => XzippyError::InvalidProperties(b),
+        LazippyError::Io(io) => XzippyError::Io(io),
+        other => XzippyError::Backend(other.to_string()),
+    }
+}
 
 /// Decode the 7z LZMA2 properties byte into a dictionary size in bytes.
 ///
@@ -32,6 +59,8 @@ pub fn props_byte_to_dict_size(b: u8) -> XzippyResult<u32> {
 ///
 /// `props_bytes` must be exactly 1 byte: the LZMA2 properties byte
 /// that encodes the dictionary size (see [`props_byte_to_dict_size`]).
+/// `uncompressed_size` is the expected output length (read from the 7z
+/// folder metadata).
 ///
 /// # Errors
 /// Returns an error if `props_bytes` is wrong length, props byte is invalid,
@@ -39,7 +68,7 @@ pub fn props_byte_to_dict_size(b: u8) -> XzippyResult<u32> {
 pub fn decode_7z(
     input: &[u8],
     props_bytes: &[u8],
-    _uncompressed_size: u64,
+    uncompressed_size: u64,
 ) -> XzippyResult<Vec<u8>> {
     if props_bytes.len() != 1 {
         return Err(XzippyError::Backend(format!(
@@ -47,12 +76,144 @@ pub fn decode_7z(
             props_bytes.len()
         )));
     }
-    let dict_size = props_byte_to_dict_size(props_bytes[0])?;
-    let mut reader = Lzma2Reader::new(input, dict_size, None);
-    let mut out = Vec::new();
-    reader
-        .read_to_end(&mut out)
-        .map_err(|e| XzippyError::Backend(e.to_string()))?;
+    // Validate the props byte first so out-of-range codes keep their
+    // dedicated [`XzippyError::InvalidProperties`] shape.
+    props_byte_to_dict_size(props_bytes[0])?;
+    decode_chunk_stream(input, props_bytes[0], uncompressed_size)
+}
+
+/// Walk the LZMA2 control-chunk stream and accumulate exactly
+/// `uncompressed_size` bytes of output.
+///
+/// Control-byte semantics (from the reference `LZMA2Dec.c`):
+///
+/// | Control       | Chunk          | Action                                 |
+/// |---------------|----------------|----------------------------------------|
+/// | `0x00`        | End of stream  | terminates the stream                  |
+/// | `0x01`        | Uncompressed   | resets the dictionary                  |
+/// | `0x02`        | Uncompressed   | dictionary preserved                   |
+/// | `0x80-0x9F`   | LZMA           | no reset                               |
+/// | `0xA0-0xBF`   | LZMA           | reset state                            |
+/// | `0xC0-0xDF`   | LZMA           | reset state + props                    |
+/// | `0xE0-0xFF`   | LZMA           | reset everything (dict + state + props)|
+fn decode_chunk_stream(
+    input: &[u8],
+    props_byte: u8,
+    uncompressed_size: u64,
+) -> XzippyResult<Vec<u8>> {
+    let out_len = usize::try_from(uncompressed_size)
+        .map_err(|_| XzippyError::backend("LZMA2 uncompressed size does not fit this platform"))?;
+    let dict_len = props_byte_to_dict_size(props_byte).unwrap_or(0) as usize;
+    let mut out = Vec::with_capacity(out_len.min(1 << 28));
+    let mut dict = Dict::new(dict_len);
+    let mut engine: Option<Engine> = None;
+    let mut pos = 0usize;
+    let mut need_props = true;
+    let mut need_dict_reset = true;
+
+    while out.len() < out_len {
+        if pos >= input.len() {
+            return Err(XzippyError::Truncated);
+        }
+        let control = input[pos];
+        pos += 1;
+
+        if control == 0x00 {
+            return Err(XzippyError::backend(
+                "corrupted input data: LZMA2 end marker before the declared size",
+            ));
+        }
+        if control >= 0xE0 || control == 0x01 {
+            // Dictionary reset: the window rewinds (and with it the literal
+            // contexts, which read their position from the window).
+            need_props = true;
+            need_dict_reset = false;
+            dict = Dict::new(dict_len);
+            if let Some(engine) = engine.as_mut() {
+                engine.rewind_window();
+            }
+        } else if need_dict_reset {
+            return Err(XzippyError::backend(
+                "corrupted input data (LZMA2:0) — stream must start with a dictionary reset",
+            ));
+        }
+        if control >= 0x80 {
+            if pos + 4 > input.len() {
+                return Err(XzippyError::Truncated);
+            }
+            let unpacked: usize = (((control & 0x1F) as usize) << 16)
+                + (u16::from_be_bytes([input[pos], input[pos + 1]]) as usize + 1);
+            let packed: usize = u16::from_be_bytes([input[pos + 2], input[pos + 3]]) as usize + 1;
+            pos += 4;
+
+            if control >= 0xC0 {
+                need_props = false;
+                if pos >= input.len() {
+                    return Err(XzippyError::Truncated);
+                }
+                let props = input[pos];
+                pos += 1;
+                engine = Some(Engine::new(props)?);
+            } else if need_props {
+                return Err(XzippyError::backend(
+                    "corrupted input data (LZMA2:1) — chunk expects props after a dictionary reset",
+                ));
+            } else if control >= 0xA0 {
+                engine
+                    .as_mut()
+                    .expect("need_props cleared guarantees an engine exists")
+                    .reset();
+            }
+
+            let engine = engine.as_mut().ok_or_else(|| {
+                XzippyError::backend("corrupted LZMA2 chunk decoded without a props state")
+            })?;
+            if pos + packed > input.len() {
+                return Err(XzippyError::Truncated);
+            }
+            let chunk = &input[pos..pos + packed];
+            pos += packed;
+            let mut rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
+            let target = out.len() + unpacked;
+            engine.decode_chunk(&mut rc, &mut dict, &mut out, target)?;
+            // Faithful to the reference read loop's `is_finished` check: after
+            // the chunk the range coder must have consumed the chunk's packed
+            // bytes. `lazippy::RangeDecoder` offers no final `normalize()`, and
+            // the reference decoder's trailing normalize consumes at most one
+            // more tail byte (`normalize` reads only while `range < TOP`), so
+            // consumption one byte short is treated as synced.
+            if rc.consumed() + 1 < chunk.len() {
+                return Err(XzippyError::backend(
+                    "corrupted LZMA2 chunk: range coder did not consume the whole chunk",
+                ));
+            }
+        } else if control > 0x02 {
+            return Err(XzippyError::backend(format!(
+                "corrupted input data (LZMA2:2) — invalid LZMA2 control byte {control:#04x}"
+            )));
+        } else {
+            // Uncompressed chunk: 16-bit big-endian size, raw bytes.
+            if pos + 2 > input.len() {
+                return Err(XzippyError::Truncated);
+            }
+            let size = u16::from_be_bytes([input[pos], input[pos + 1]]) as usize + 1;
+            pos += 2;
+            if pos + size > input.len() {
+                return Err(XzippyError::Truncated);
+            }
+            dict.copy_slice(&input[pos..pos + size], &mut out);
+            pos += size;
+        }
+    }
+
+    // The stream must terminate with the 0x00 end marker once the declared
+    // output has been produced.
+    if pos >= input.len() || input[pos] != 0x00 {
+        return Err(XzippyError::backend(
+            "LZMA2 stream lacks the terminating byte or continues past the declared size",
+        ));
+    }
+
     Ok(out)
 }
 
@@ -78,5 +239,94 @@ mod tests {
     #[test]
     fn props_byte_41_is_invalid() {
         assert!(props_byte_to_dict_size(41).is_err());
+    }
+
+    #[test]
+    fn decode_7z_rejects_wrong_props_length() {
+        let err = decode_7z(&[], &[13, 0, 0, 0, 0], 0).unwrap_err();
+        assert!(matches!(err, XzippyError::Backend(_)));
+    }
+
+    #[test]
+    fn decode_7z_rejects_props_over_40() {
+        let err = decode_7z(&[], &[41], 0).unwrap_err();
+        assert!(matches!(err, XzippyError::InvalidProperties(41)));
+    }
+
+    /// Decompress an empty stream: the sole `0x00` end marker with zero
+    /// declared output is a valid empty LZMA2 stream.
+    #[test]
+    fn decodes_empty_stream() {
+        let out = decode_7z(&[0x00], &[12], 0).unwrap();
+        assert!(out.is_empty());
+    }
+
+    /// Hand-built uncompressed-chunk stream (control `0x01`, dict reset,
+    /// 16-bit LE size, raw bytes, `0x00` terminator).
+    #[test]
+    fn decodes_uncompressed_chunk_stream() {
+        let data: Vec<u8> = (0..1200u32).map(|i| (i % 251) as u8).collect();
+        let mut stream = vec![0x01];
+        stream.extend((data.len() as u16 - 1).to_be_bytes());
+        stream.extend_from_slice(&data);
+        stream.push(0x00);
+
+        let out = decode_7z(&stream, &[12], data.len() as u64).unwrap();
+        assert_eq!(out, data);
+    }
+
+    /// Cutting the stream before the chunk payload is [`XzippyError::Truncated`].
+    #[test]
+    fn truncated_uncompressed_chunk_is_truncated_error() {
+        let mut stream = vec![0x01];
+        stream.extend(1199u16.to_be_bytes());
+        stream.extend(std::iter::repeat_n(0xABu8, 1200));
+        stream.push(0x00);
+
+        let err = decode_7z(&stream[..8], &[12], 1200).unwrap_err();
+        assert!(matches!(err, XzippyError::Truncated));
+    }
+
+    /// A missing `0x00` end marker after the declared output is an error.
+    #[test]
+    fn missing_end_marker_is_an_error() {
+        let data = vec![b'x'; 100];
+        let mut stream = vec![0x01];
+        stream.extend(99u16.to_le_bytes());
+        stream.extend_from_slice(&data);
+        // No terminating 0x00.
+
+        assert!(decode_7z(&stream, &[12], 100).is_err());
+    }
+
+    /// lzma-rust2's writer produces real chunk streams; the native decoder
+    /// must eat them byte-exactly, including multi-chunk streams that force
+    /// LZMA state and dictionary resets between 512 KiB chunks.
+    #[test]
+    fn decodes_wrapper_written_multi_chunk_stream() {
+        // fixtures::mixed runs + dict code 16 ↔ 1 MiB window so cross-chunk
+        // back-references go through lazippy's persistent dictionary.
+        let input = crate::tests::fixtures::mixed(2 * 512 * 1024 + 1234);
+        let mut opts = lzma_rust2::Lzma2Options::with_preset(6);
+        opts.chunk_size = std::num::NonZeroU64::new(512 * 1024);
+        opts.lzma_options.dict_size = 1 << 20;
+        use std::io::Write;
+        let mut writer = lzma_rust2::Lzma2Writer::new(Vec::new(), opts);
+        writer.write_all(&input).unwrap();
+        let stream = writer.finish().unwrap();
+
+        let decoded = decode_7z(&stream, &[16], input.len() as u64).unwrap();
+        assert_eq!(decoded, input);
+    }
+
+    /// A truncated real chunk stream reports [`XzippyError::Truncated`].
+    #[test]
+    fn truncated_real_stream_is_truncated_error() {
+        let input = crate::tests::fixtures::sequential(4096);
+        let (props, stream) = crate::encode::encode_7z(&input, 1 << 16).unwrap();
+        // Chop past the chunk header (5 bytes: control + 2 sizes + props is
+        // header-only for dict-reset chunks; 64 leaves packed data cut).
+        let err = decode_7z(&stream[..stream.len() / 2], &props, input.len() as u64).unwrap_err();
+        assert!(matches!(err, XzippyError::Truncated));
     }
 }

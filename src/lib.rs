@@ -12,8 +12,8 @@
 //!
 //! ## Phase 1 vs Phase 2
 //!
-//! Phase 1 wraps `lzma-rust2`'s `Lzma2Writer`/`Lzma2Reader`. Phase 2 will replace
-//! these with xzippy's own native chunk-orchestration implementation.
+//! Decode runs on the sibling `lazippy` crate's native LZMA2 chunk decoder
+//! (Phase 2); encode still wraps `lzma-rust2`'s `Lzma2Writer` (Phase 1).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
