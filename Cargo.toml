@@ -12,8 +12,8 @@ build = "build.rs"
 thiserror = "1"
 # Decode: the sibling lazippy crate's native LZMA2 chunk decoder (Phase 2).
 lazippy = { path = "../lazippy" }
-# debug_rc = []
-# Phase 1 wrapper backend: lzma-rust2 now backs the encoder only.
+# Phase-2 native encode composes lazippy::enc sub-streams; lzma-rust2
+# remains behind it as the unsupported-input fallback only.
 lzma-rust2 = { version = "0.16", features = ["encoder"] }
 
 [dev-dependencies]

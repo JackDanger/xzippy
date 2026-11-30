@@ -12,8 +12,11 @@
 //!
 //! ## Phase 1 vs Phase 2
 //!
-//! Decode runs on the sibling `lazippy` crate's native LZMA2 chunk decoder
-//! (Phase 2); encode still wraps `lzma-rust2`'s `Lzma2Writer` (Phase 1).
+//! Decode and the 7z-facing encode both run xzippy's own native paths
+//! (Phase 2): decode on the sibling `lazippy` crate's LZMA2 chunk decoder,
+//! encode on `lazippy::enc`'s LZMA1 encoder composed into LZMA2 chunks. The
+//! Phase-1 `lzma-rust2` wrapper remains wired behind the encode path only,
+//! as the unsupported-input fallback.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
