@@ -1,36 +1,41 @@
 //! Native LZMA2 chunk-stream encoder (Phase 2).
 //!
-//! Orchestrates `lazippy::enc`'s own LZMA1 encoder into a canonical LZMA2
-//! chunk stream — the shape the 7z codec (and `7zz`) store inside a folder —
-//! replacing the Phase-1 `lzma-rust2` `Lzma2Writer` wrapper on the 7z-facing
-//! production path.
+//! [`encode_lzma2_stream_persistent`] composes `lazippy::enc`'s streaming
+//! LZMA1 encoder into a canonical LZMA2 chunk stream — the shape the 7z
+//! codec (and `7zz`) store inside a folder. It is the production LZMA2
+//! path: one persistent LZMA state flows across chunk boundaries, the way
+//! `lzma-rust2`'s `Lzma2Writer` streams, instead of restarting the encoder
+//! per chunk. [`encode_lzma2_stream`] keeps the older per-chunk-reset
+//! ("independent chunks") orchestration below it, expressed through the
+//! same primitives, for callers that explicitly want self-contained
+//! chunks.
 //!
-//! ## Chunk layout (worked out against the reference writer shapes)
+//! ## Persistent-state chunk layout (the `lzma-rust2` shapes)
 //!
-//! Every chunk is emitted self-contained, exactly as the reference writer
-//! marks its independent chunks:
+//! The reference LZMA2 writer runs ONE encoder across the whole stream and
+//! cuts chunks wherever the chunk ceilings land, carrying continuity in the
+//! control byte:
 //!
-//! - compressible slice → LZMA chunk, control byte `0xE0 | hi5` (props +
-//!   state reset + dict reset), unpacked and packed size fields, props byte,
-//!   then the raw LZMA1 sub-stream,
-//! - incompressible slice → uncompressed passthrough chunks, control `0x01`
-//!   (dict reset), 16-bit big-endian size, raw bytes,
+//! - first chunk → LZMA chunk, control `0xE0 | hi16` (props + state reset +
+//!   dict reset), unpacked/packed size fields, props byte, packed data;
+//! - later chunks stay on `0x80 | hi16` continuity — the state, the
+//!   dictionary window, and the pos-state/literal contexts continue;
+//! - an incompressible stretch re-emits as uncompressed passthrough —
+//!   `0x01` (dict reset) only when the stream has not opened a dictionary
+//!   yet, `0x02` otherwise — and the *next* LZMA chunk lands on `0xC0` or
+//!   `0xA0`, a plain state reset matching what the encoder dropped with the
+//!   discarded packed bytes;
 //! - terminator byte `0x00`.
 //!
-//! The self-containment is what makes the composition legal: `lazippy::enc`
-//! starts every LZMA1 sub-stream at position 0 with a fresh range coder, and
-//! the decoder mirrors that by rewinding its window position to 0 on every
-//! dictionary reset — so matching `0xE0`/`0x01` control bytes to every chunk
-//! keeps the literal and pos-state contexts in exact agreement.
-//!
-//! The cost of the fresh-per-chunk shape is the format's own chunk ceilings:
-//! the control byte's five low bits plus the 16-bit field carry
-//! `unpacked - 1` in 21 bits (2 MiB unpacked) and the packed field carries
-//! `packed - 1` in 16 bits (64 KiB), so a slice only fits one LZMA chunk when
-//! the size fields represent it; bigger slices take a single-chunk attempt and
-//! fall back to 64 KiB chunks when the packed form would not fit.
+//! The match finder's dictionary window is continuous across every chunk
+//! (only the first chunk resets it), so cross-chunk matches and trained
+//! literal contexts survive — what the fresh-per-chunk shape gave up.
+//! Reset semantics stay exact through [`lazippy::enc::StreamingLzmaEncoder`]:
+//! chunk cuts split the sub-stream, not the state; passthrough flips reset
+//! the probability model at the advanced window position while the dict
+//! window carries on.
 
-use lazippy::enc::encode_lzma_raw;
+use lazippy::enc::{encode_lzma_raw, StreamingLzmaEncoder, SubStream};
 
 use crate::error::{XzippyError, XzippyResult};
 
@@ -44,6 +49,30 @@ const PACKED_CHUNK_MAX: usize = 1 << 16;
 /// Maximum size of one uncompressed chunk: its 16-bit big-endian size field.
 const UNCOMPRESSED_CHUNK_MAX: usize = 1 << 16;
 
+/// LZMA match-length ceiling: the largest unpacked overshoot one symbol can
+/// add to a region over its budget (the same margin the reference writer
+/// computes: `(2 << 20) - 273`).
+#[cfg_attr(not(feature = "native-lzma2-encode"), allow(dead_code))]
+const MATCH_LEN_MAX: usize = 273;
+
+/// The open region's unpacked flush budget: just under the 2 MiB chunk
+/// ceiling, leaving one worst-case symbol of overshoot.
+#[cfg_attr(not(feature = "native-lzma2-encode"), allow(dead_code))]
+const UNPACKED_REGION_BUDGET: usize = UNPACKED_CHUNK_MAX - MATCH_LEN_MAX;
+
+/// The open region's packed flush budget: the reference writer's
+/// `LZMA2_COMPRESSED_LIMIT` — a packed field of 64 KiB minus the margins a
+/// largest-symbol overshoot and the five trailing flush bytes need.
+#[cfg_attr(not(feature = "native-lzma2-encode"), allow(dead_code))]
+const PACKED_REGION_BUDGET: usize = PACKED_CHUNK_MAX - 26;
+
+/// How much input one `push_input` step carries into the streaming encoder.
+/// A step below the packed region budget means a budget cut (and with it a
+/// chunk completion) happens cleanly at a step boundary, before any symbol
+/// of the *next* chunk gets coded on top of the region being decided.
+#[cfg_attr(not(feature = "native-lzma2-encode"), allow(dead_code))]
+const PUSH_STEP: usize = 1 << 14;
+
 /// Chunk size the bare encoder uses when none is requested: 64 MiB
 /// (a whole input up to that size encodes as one chunk).
 pub const DEFAULT_CHUNK_SIZE: usize = 64 << 20;
@@ -51,6 +80,177 @@ pub const DEFAULT_CHUNK_SIZE: usize = 64 << 20;
 /// Dictionary size the bare encoder matches against when none is given:
 /// 8 MiB, the preset-6 default.
 pub const DEFAULT_DICT_SIZE: u32 = 8 << 20;
+
+/// Compress `input` into a raw LZMA2 chunk stream with one persistent LZMA
+/// state flowing across chunk boundaries — the production path.
+///
+/// The composition rides `lazippy::enc`'s [`StreamingLzmaEncoder`]: the
+/// match finder's hash chains, the dictionary window, the probability model,
+/// and the rep distances persist across chunk boundaries, so chunks carry
+/// cross-chunk matches and trained literal contexts exactly the way the
+/// `lzma-rust2` reference writer streams. Regions cut at the format's own
+/// chunk ceilings (`UNPACKED_REGION_BUDGET` / `PACKED_REGION_BUDGET`, the
+/// reference writer's `LZMA2_UNCOMPRESSED_LIMIT` / `LZMA2_COMPRESSED_LIMIT`)
+/// and cover it with chunk headers in the reference writer's control
+/// grammar:
+///
+/// - the first LZMA chunk opens with a dict reset and carries the props
+///   byte once (`0xE0`-family);
+/// - further LZMA chunks continue state, dict, and both context positions
+///   on `0x80`-family heads;
+/// - an incompressible region re-emits its raw span as uncompressed
+///   passthrough chunks — `0x01` while the stream still needs its first
+///   dictionary reset, `0x02` afterwards — followed by a state-reset head
+///   (`0xC0`/`0xA0`) on the next LZMA chunk;
+/// - every completed chunk's packed size fits the 16-bit field because the
+///   region budgets flush before the format's ceilings can be crossed —
+///   chunks split the *input*, never the state.
+///
+/// `props_byte` is the per-chunk LZMA properties byte, `(pb * 5 + lp) * 9 +
+/// lc`, carried in every props-carrying chunk header. `dict_size` is the
+/// match-finder window: it must never exceed what the decoder builds from
+/// the 7z properties byte's dictionary code.
+///
+/// # Errors
+/// [`XzippyError::InvalidProperties`] when `props_byte` exceeds 224 or
+/// carries `lc + lp` over 4 (the LZMA2 chunk rules), or
+/// [`XzippyError::Backend`] if `dict_size` is below the LZMA minimum of
+/// 4096.
+#[cfg_attr(not(feature = "native-lzma2-encode"), allow(dead_code))]
+pub(crate) fn encode_lzma2_stream_persistent(
+    input: &[u8],
+    props_byte: u8,
+    dict_size: u32,
+) -> XzippyResult<Vec<u8>> {
+    let (lc, lp, pb) = parse_props_byte(props_byte)?;
+    let mut out = Vec::with_capacity(input.len() / 2 + 16);
+    if input.is_empty() {
+        // An empty input is the sole 0x00 end marker: no chunk precedes it.
+        out.push(0x00);
+        return Ok(out);
+    }
+
+    let mut enc = StreamingLzmaEncoder::new(
+        lc,
+        lp,
+        pb,
+        dict_size.max(4096),
+        lazippy::enc::NICE_LEN,
+        lazippy::enc::CHAIN_DEPTH,
+    )
+    .map_err(|e| XzippyError::Backend(e.to_string()))?
+    .with_region_budgets(UNPACKED_REGION_BUDGET, PACKED_REGION_BUDGET);
+
+    // Chunk grammar book-keeping, mirroring the reference writer's flags:
+    // props ride the first LZMA chunk, the dict reset happens exactly once
+    // at stream start, and a state reset (fresh probabilities) is declared
+    // after every passthrough run — the same rules the wrapper's writer
+    // follows.
+    let mut props_needed = true;
+    let mut dict_reset_needed = true;
+    let mut state_reset_needed = false;
+    // Unpacked bytes represented by chunks so far (LZMA + passthrough): the
+    // position every region's input span slices from.
+    let mut stream_pos = 0usize;
+
+    let mut handle_region = |out: &mut Vec<u8>, region: SubStream| -> bool {
+        let flipped = if region.packed.len() + 2 < region.unpacked {
+            // LZMA chunk; the control byte follows the reference writer's
+            // grammar: props byte rides the first LZMA chunk (a dict reset
+            // at stream start turns it into the full-reset head), a state
+            // reset is declared after a passthrough run, plain continuity
+            // otherwise. The unpacked size's hi bits ride the five low
+            // control bits in push_region_lzma_chunk.
+            let control = if props_needed {
+                if dict_reset_needed {
+                    0xE0
+                } else {
+                    0xC0
+                }
+            } else if state_reset_needed {
+                0xA0
+            } else {
+                0x80
+            };
+            push_region_lzma_chunk(out, region.unpacked, &region.packed, control, props_byte);
+            props_needed = false;
+            state_reset_needed = false;
+            dict_reset_needed = false;
+            false
+        } else {
+            // Incompressible region: passthrough keeps the window continuous
+            // (the raw span slices straight off the tracked stream
+            // position), while the discarded region's probability training
+            // resets — matching what the decoder does across the raw
+            // chunks.
+            let raw = &input[stream_pos..stream_pos + region.unpacked];
+            push_passthrough_chunks(out, raw, &mut dict_reset_needed);
+            state_reset_needed = true;
+            true
+        };
+        stream_pos += region.unpacked;
+        flipped
+    };
+
+    for step in input.chunks(PUSH_STEP) {
+        for region in enc.push_input(step) {
+            if handle_region(&mut out, region) {
+                enc.advance_uncompressed();
+            }
+        }
+    }
+    let (_props, tail) = enc
+        .finish_stream()
+        .map_err(|e| XzippyError::Backend(e.to_string()))?;
+    for region in tail {
+        // The zero-unpacked range-coder prologue flush only exists for the
+        // `.lzma` empty-stream convention; real regions carry bytes. The
+        // stream ends here, so a passthrough flip needs no state advance.
+        if region.unpacked > 0 {
+            let _ = handle_region(&mut out, region);
+        }
+    }
+    // The sole 0x00 end marker terminates the stream.
+    out.push(0x00);
+    Ok(out)
+}
+
+/// Append one LZMA chunk built from a finished region: the control byte
+/// (`control` carries the full reset family; the unpacked size's hi bits
+/// ride its five low bits), the three size fields, the props byte when the
+/// stream has not carried it yet, then the packed data.
+#[cfg_attr(not(feature = "native-lzma2-encode"), allow(dead_code))]
+fn push_region_lzma_chunk(
+    out: &mut Vec<u8>,
+    unpacked: usize,
+    packed: &[u8],
+    control: u8,
+    props_byte: u8,
+) {
+    // unpacked + packed stay inside their fields: the region budgets flush
+    // before the 2 MiB unpacked and 64 KiB packed ceilings can be crossed.
+    out.push(control | (((unpacked - 1) >> 16) as u8));
+    out.extend_from_slice(&((unpacked - 1) as u16).to_be_bytes());
+    out.extend_from_slice(&((packed.len() - 1) as u16).to_be_bytes());
+    if control >= 0xC0 {
+        out.push(props_byte);
+    }
+    out.extend_from_slice(packed);
+}
+
+/// Append uncompressed passthrough chunks covering `raw` (each at most
+/// `UNCOMPRESSED_CHUNK_MAX` bytes): a dict-resetting `0x01` head while the
+/// stream owes its first dictionary reset, `0x02` (dictionary preserved)
+/// afterwards.
+#[cfg_attr(not(feature = "native-lzma2-encode"), allow(dead_code))]
+fn push_passthrough_chunks(out: &mut Vec<u8>, raw: &[u8], dict_reset_needed: &mut bool) {
+    for piece in raw.chunks(UNCOMPRESSED_CHUNK_MAX) {
+        out.push(if *dict_reset_needed { 0x01 } else { 0x02 });
+        *dict_reset_needed = false;
+        out.extend_from_slice(&((piece.len() - 1) as u16).to_be_bytes());
+        out.extend_from_slice(piece);
+    }
+}
 
 /// Compress `input` into a raw LZMA2 chunk stream.
 ///
