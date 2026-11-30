@@ -4,9 +4,10 @@
 //! one-to-one from the proven reference decoder semantics (the `lzma-rust2`
 //! /LZMA SDK rules 7zippy has oracle-tested since Phase 1), while the hot path
 //! is driven by lazippy's public `RangeDecoder` bit machinery and `Dict`
-//! window. Positions are window-relative: a LZMA2 dictionary reset rewinds
-//! the literal-context position to zero, as the reference `LzDecoder::reset`
-//! does.
+//! window. Positions are window-relative: the walker tracks the bytes written
+//! to the dictionary since the last LZMA2 dictionary reset and syncs the
+//! engine with it per chunk, so uncompressed chunks advance the literal and
+//! pos-state contexts exactly as the reference `LzDecoder` does.
 
 use lazippy::decode::dict::Dict;
 use lazippy::range_coder::decoder::RangeDecoder;
@@ -157,11 +158,16 @@ impl Engine {
         }
     }
 
-    /// Rewind the window position after a dictionary reset (control `0x01`
-    /// or `0xE0-0xFF`), mirroring the reference decoder's dict reset, which
-    /// zeroes the ring position the literal contexts read from.
-    pub(crate) fn rewind_window(&mut self) {
-        self.pos = 0;
+    /// Set the window position used for the literal and pos-state contexts.
+    ///
+    /// The walker drives this with the number of dictionary bytes written
+    /// since the last LZMA2 dictionary reset (the reference decoder's
+    /// `processedPos`, `Lzma2Dec.c`): LZMA chunks and uncompressed chunks
+    /// both advance it, dict resets (`0x01`/`0xE0`) clear it. It is the
+    /// position every ring-position context must read from — the engine's
+    /// own per-op advances are relative to it.
+    pub(crate) fn set_window_pos(&mut self, pos: usize) {
+        self.pos = pos;
     }
 
     fn update_literal_state(&mut self) {

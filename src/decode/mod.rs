@@ -110,6 +110,12 @@ fn decode_chunk_stream(
     let mut pos = 0usize;
     let mut need_props = true;
     let mut need_dict_reset = true;
+    // Window bytes written since the last dictionary reset: LZMA chunks and
+    // uncompressed chunks both advance it, dict resets (0x01/0xE0) clear it.
+    // This is the `processedPos` of the reference decoder — the position the
+    // pos-state and literal contexts read from — mirrored into the engine
+    // before each chunk decodes.
+    let mut window_pos = 0usize;
 
     while out.len() < out_len {
         if pos >= input.len() {
@@ -124,14 +130,12 @@ fn decode_chunk_stream(
             ));
         }
         if control >= 0xE0 || control == 0x01 {
-            // Dictionary reset: the window rewinds (and with it the literal
-            // contexts, which read their position from the window).
+            // Dictionary reset: the window (and with it the literal-context
+            // and pos-state positions, which count window bytes) rewinds.
             need_props = true;
             need_dict_reset = false;
             dict = Dict::new(dict_len);
-            if let Some(engine) = engine.as_mut() {
-                engine.rewind_window();
-            }
+            window_pos = 0;
         } else if need_dict_reset {
             return Err(XzippyError::backend(
                 "corrupted input data (LZMA2:0) — stream must start with a dictionary reset",
@@ -175,7 +179,9 @@ fn decode_chunk_stream(
             pos += packed;
             let mut rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
             let target = out.len() + unpacked;
+            engine.set_window_pos(window_pos);
             engine.decode_chunk(&mut rc, &mut dict, &mut out, target)?;
+            window_pos += unpacked;
             // Faithful to the reference read loop's `is_finished` check: after
             // the chunk the range coder must have consumed the chunk's packed
             // bytes. `lazippy::RangeDecoder` offers no final `normalize()`, and
@@ -203,6 +209,10 @@ fn decode_chunk_stream(
             }
             dict.copy_slice(&input[pos..pos + size], &mut out);
             pos += size;
+            // Uncompressed bytes are written to the dictionary and count for
+            // the pos-state/literal contexts like any decoded byte
+            // (`LzDecoder::copy_uncompressed` advances `pos` in the reference).
+            window_pos += size;
         }
     }
 
@@ -220,6 +230,35 @@ fn decode_chunk_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Walk a self-contained LZMA2 chunk stream and collect its control
+    /// bytes, so shape-sensitive tests can assert the chunk layout the
+    /// writer produced.
+    fn chunk_controls(stream: &[u8]) -> Vec<u8> {
+        let mut controls = Vec::new();
+        let mut pos = 0usize;
+        while pos < stream.len() {
+            let control = stream[pos];
+            pos += 1;
+            controls.push(control);
+            if control == 0x00 {
+                break;
+            }
+            if control >= 0x80 {
+                let packed = u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]) as usize + 1;
+                pos += 4;
+                if control >= 0xC0 {
+                    pos += 1;
+                }
+                pos += packed;
+            } else {
+                let size = u16::from_be_bytes([stream[pos], stream[pos + 1]]) as usize + 1;
+                pos += 2;
+                pos += size;
+            }
+        }
+        controls
+    }
 
     #[test]
     fn props_byte_zero_gives_4kib() {
@@ -317,6 +356,95 @@ mod tests {
 
         let decoded = decode_7z(&stream, &[16], input.len() as u64).unwrap();
         assert_eq!(decoded, input);
+    }
+
+    /// The regression behind the 7zz interop failure on the squishy census:
+    /// 7zz (`-mx=5 -md=1m`) emits dict-preserving uncompressed chunks
+    /// (control `0x02`) whenever a stretch is incompressible (data.parquet,
+    /// tool.bin, movie.mp4), then resumes LZMA at the next chunk with the
+    /// pos-state/literal contexts advanced across the raw bytes. The engine
+    /// position used to stay frozen across `0x02` chunks, so the following
+    /// LZMA chunk read its contexts at the wrong position and landed on a
+    /// garbage match distance. Chunk size 131073 (≡ 1 mod 4) makes the shift
+    /// visible in the 2-bit pb contexts preset 6 encodes.
+    ///
+    /// Note this writer-built shape alone cannot exhibit the 7zz failure:
+    /// `write_uncompressed` always requests a state reset afterwards, and a
+    /// fresh-prob resume tolerates a constant position offset (every
+    /// (state, pos_state) prob cell pair stays isomorphic). The trained
+    /// resume 7zz actually writes (`0x80` right after `0x02`) is pinned by
+    /// the `decodes_7zz_stream_with_uncompressed_chunk_then_trained_resume`
+    /// test below.
+    #[test]
+    fn uncompressed_chunk_advances_position_for_following_lzma_chunks() {
+        use std::io::Write;
+        // Long compressible prefix, then enough incompressible data for
+        // several (≥ 2) uncompressed chunks, then compressible data again so
+        // real LZMA chunks resume after the passthrough run.
+        let mut input = crate::tests::fixtures::sequential(770_000);
+        input.extend(crate::tests::fixtures::random_seeded(461_000));
+        input.extend(crate::tests::fixtures::sequential(200_000));
+
+        let mut opts = lzma_rust2::Lzma2Options::with_preset(6);
+        opts.chunk_size = std::num::NonZeroU64::new(131_073);
+        opts.lzma_options.dict_size = 1 << 20;
+        let mut writer = lzma_rust2::Lzma2Writer::new(Vec::new(), opts);
+        writer.write_all(&input).unwrap();
+        let stream = writer.finish().unwrap();
+
+        // The exact shape this guards against: a dict-preserving
+        // uncompressed chunk followed by LZMA chunks that resume the walk.
+        // (The writer signals a state reset after the run — `0xA0..0xBF` —
+        // while 7zz resumes with plain `0x80`; the state reset is exactly
+        // why this shape alone cannot catch the freeze.)
+        let controls = chunk_controls(&stream);
+        let first_02 = controls
+            .iter()
+            .position(|&c| c == 0x02)
+            .expect("writer should emit 0x02 chunks for the incompressible stretch");
+        controls[first_02..]
+            .iter()
+            .position(|&c| c >= 0x80)
+            .expect("an LZMA chunk must resume after the uncompressed run");
+
+        let decoded = decode_7z(&stream, &[16], input.len() as u64).unwrap();
+        assert_eq!(decoded, input);
+    }
+
+    /// The 7zz interop regression, pinned with a real 7zz-written stream.
+    ///
+    /// 7-Zip 25.x, `a -t7z -m0=lzma2 -md=1m -mx=5 -mmt=1` over an input of
+    /// [compressible][~64 KiB incompressible][compressible] produces the
+    /// census-failing shape: a compressible `0xE1` chunk (props byte 93 →
+    /// lc=3 lp=0 pb=2), a dict-preserving uncompressed `0x02` chunk, then a
+    /// `0x80` chunk whose range-coded bits assume the probability tables as
+    /// they stood across the raw bytes. Those bytes are committed at
+    /// `tests/lzma2-7zz-uncompressed-resume.lzma2` (99,026 packed bytes,
+    /// 158,000 unpacked) because no writer-built stream can produce it: the
+    /// wrapper encoder state-resets after every uncompressed chunk, and a
+    /// fresh-prob resume stays byte-exact even with a frozen position
+    /// (constant pos_state shift = prob-cell isomorphism). With the frozen
+    /// position this exact stream decoded to "distance ... exceeds available
+    /// window"; the reference decoder agrees on the full content.
+    #[test]
+    fn decodes_7zz_stream_with_uncompressed_chunk_then_trained_resume() {
+        use std::io::Read as _;
+        let stream = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/lzma2-7zz-uncompressed-resume.lzma2"
+        ));
+
+        // The proven reference decodes the fixture to a fixed length; derive
+        // it at runtime so the assertion survives a re-pinned fixture.
+        let dict_size = props_byte_to_dict_size(0x0b).unwrap();
+        let mut expected = Vec::new();
+        lzma_rust2::Lzma2Reader::new(&stream[..], dict_size, None)
+            .read_to_end(&mut expected)
+            .unwrap();
+        assert_eq!(expected.len(), 158_000, "fixture content changed");
+
+        let decoded = decode_7z(stream, &[0x0b], expected.len() as u64).unwrap();
+        assert_eq!(decoded, expected);
     }
 
     /// A truncated real chunk stream reports [`XzippyError::Truncated`].
