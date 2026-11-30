@@ -367,6 +367,14 @@ mod tests {
     /// LZMA chunk read its contexts at the wrong position and landed on a
     /// garbage match distance. Chunk size 131073 (≡ 1 mod 4) makes the shift
     /// visible in the 2-bit pb contexts preset 6 encodes.
+    ///
+    /// Note this writer-built shape alone cannot exhibit the 7zz failure:
+    /// `write_uncompressed` always requests a state reset afterwards, and a
+    /// fresh-prob resume tolerates a constant position offset (every
+    /// (state, pos_state) prob cell pair stays isomorphic). The trained
+    /// resume 7zz actually writes (`0x80` right after `0x02`) is pinned by
+    /// the `decodes_7zz_stream_with_uncompressed_chunk_then_trained_resume`
+    /// test below.
     #[test]
     fn uncompressed_chunk_advances_position_for_following_lzma_chunks() {
         use std::io::Write;
@@ -387,8 +395,8 @@ mod tests {
         // The exact shape this guards against: a dict-preserving
         // uncompressed chunk followed by LZMA chunks that resume the walk.
         // (The writer signals a state reset after the run — `0xA0..0xBF` —
-        // while 7zz resumes with plain `0x80`; both desync when the position
-        // was frozen across the raw bytes.)
+        // while 7zz resumes with plain `0x80`; the state reset is exactly
+        // why this shape alone cannot catch the freeze.)
         let controls = chunk_controls(&stream);
         let first_02 = controls
             .iter()
@@ -401,6 +409,42 @@ mod tests {
 
         let decoded = decode_7z(&stream, &[16], input.len() as u64).unwrap();
         assert_eq!(decoded, input);
+    }
+
+    /// The 7zz interop regression, pinned with a real 7zz-written stream.
+    ///
+    /// 7-Zip 25.x, `a -t7z -m0=lzma2 -md=1m -mx=5 -mmt=1` over an input of
+    /// [compressible][~64 KiB incompressible][compressible] produces the
+    /// census-failing shape: a compressible `0xE1` chunk (props byte 93 →
+    /// lc=3 lp=0 pb=2), a dict-preserving uncompressed `0x02` chunk, then a
+    /// `0x80` chunk whose range-coded bits assume the probability tables as
+    /// they stood across the raw bytes. Those bytes are committed at
+    /// `tests/lzma2-7zz-uncompressed-resume.lzma2` (99,026 packed bytes,
+    /// 158,000 unpacked) because no writer-built stream can produce it: the
+    /// wrapper encoder state-resets after every uncompressed chunk, and a
+    /// fresh-prob resume stays byte-exact even with a frozen position
+    /// (constant pos_state shift = prob-cell isomorphism). With the frozen
+    /// position this exact stream decoded to "distance ... exceeds available
+    /// window"; the reference decoder agrees on the full content.
+    #[test]
+    fn decodes_7zz_stream_with_uncompressed_chunk_then_trained_resume() {
+        use std::io::Read as _;
+        let stream = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/lzma2-7zz-uncompressed-resume.lzma2"
+        ));
+
+        // The proven reference decodes the fixture to a fixed length; derive
+        // it at runtime so the assertion survives a re-pinned fixture.
+        let dict_size = props_byte_to_dict_size(0x0b).unwrap();
+        let mut expected = Vec::new();
+        lzma_rust2::Lzma2Reader::new(&stream[..], dict_size, None)
+            .read_to_end(&mut expected)
+            .unwrap();
+        assert_eq!(expected.len(), 158_000, "fixture content changed");
+
+        let decoded = decode_7z(stream, &[0x0b], expected.len() as u64).unwrap();
+        assert_eq!(decoded, expected);
     }
 
     /// A truncated real chunk stream reports [`XzippyError::Truncated`].
