@@ -49,8 +49,8 @@ fn bench_decode(c: &mut Criterion) {
             xzippy::decode::decode_7z(black_box(&compressed), &props, input.len() as u64).unwrap()
         });
     });
-    // The pre-Phase-2 backend, benched explicitly for A/B against xzippy's
-    // production path above.
+    // The retired lzma-rust2 wrapper backend, benched explicitly for A/B
+    // against xzippy's production path above.
     group.bench_function("lzma2_2mib_mixed_lzma_rust2_direct", |b| {
         b.iter(|| {
             let mut reader = lzma_rust2::Lzma2Reader::new(black_box(&compressed[..]), 262144, None);
