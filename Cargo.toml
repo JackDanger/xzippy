@@ -16,6 +16,11 @@ lazippy = { path = "../lazippy" }
 # remains behind it as the unsupported-input fallback only.
 lzma-rust2 = { version = "0.16", features = ["encoder"] }
 
+[features]
+# Native LZMA2 encode chunk orchestrator — opt-in until its parse tier
+# matches the wrapper's census ratio row (native-lzma2-encode default OFF).
+native-lzma2-encode = []
+
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
 

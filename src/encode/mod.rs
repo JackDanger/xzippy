@@ -46,7 +46,33 @@ pub fn dict_size_to_props_byte(dict_size: u32) -> u8 {
 /// # Errors
 /// Returns an error if compression fails on both the native and the fallback
 /// path.
+/// Encode the 7z-facing LZMA2 stream.
+///
+/// The default route is the proven lzma-rust2 wrapper: at the census's
+/// matched `-mx=5` settings its optimal parse holds a 0.977 ratio row
+/// against 7zz where the native chunk orchestrator's greedy parser sits at
+/// 1.28 (census v3 receipt: docs/board/sprint-2026-11-30). The native path
+/// (faster per byte, stdlib-only allocation) stays available via
+/// [`encode_7z_native`] and behind the `native-lzma2-encode` feature for
+/// consumers that prefer wall time and re-own the ratio lever once the
+/// encoder's parse tier catches up.
 pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
+    #[cfg(feature = "native-lzma2-encode")]
+    {
+        encode_7z_native(input, dict_size)
+    }
+    #[cfg(not(feature = "native-lzma2-encode"))]
+    {
+        let props_byte = dict_size_to_props_byte(dict_size);
+        let effective_dict = props_byte_to_dict_size(props_byte)?;
+        let stream = encode_7z_fallback(input, effective_dict)?;
+        Ok((vec![props_byte], stream))
+    }
+}
+
+/// Native-loving route (feature-gated): the LZMA2 native chunk orchestrator.
+#[cfg(feature = "native-lzma2-encode")]
+pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
     let props_byte = dict_size_to_props_byte(dict_size);
     // The encode window is the dictionary the 7z properties byte declares to
     // the decoder (rounded up from the request), so the match finder never
@@ -68,6 +94,7 @@ pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>
 /// The LZMA properties byte carried in every native chunk header: the 7zz
 /// defaults, `lc=3/lp=0/pb=2` (preset 6), matching the Phase-1 wrapper's
 /// `LzmaOptions::default`.
+#[cfg(feature = "native-lzma2-encode")]
 const CHUNK_PROPS_BYTE: u8 = 93;
 
 /// The Phase-1 `lzma-rust2` wrapper, kept as the unsupported-input fallback.
