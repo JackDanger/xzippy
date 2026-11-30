@@ -1,12 +1,18 @@
-//! LZMA2 encoder — Phase 1 wrapper around `lzma-rust2`.
+//! LZMA2 encoder — native chunk stream via `lazippy::enc` (Phase 2), with
+//! the Phase-1 `lzma-rust2` wrapper wired behind it as the unsupported-input
+//! fallback.
 //!
-//! Encodes a raw LZMA2 stream (no XZ/lzip framing) and returns the compressed
-//! bytes plus the 1-byte 7z properties blob encoding the dictionary size.
+//! [`encode_7z`] returns the compressed raw LZMA2 chunk stream plus the
+//! 1-byte 7z properties blob encoding the dictionary size. The chunk
+//! orchestration lives in [`lzma2`].
+
+pub mod lzma2;
 
 use std::io::Write;
 
 use lzma_rust2::{Lzma2Options, Lzma2Writer, LzmaOptions};
 
+use crate::decode::props_byte_to_dict_size;
 use crate::error::{XzippyError, XzippyResult};
 
 /// Encode the dictionary size as a 7z LZMA2 properties byte.
@@ -29,11 +35,43 @@ pub fn dict_size_to_props_byte(dict_size: u32) -> u8 {
 /// (the dictionary-size encoding that 7z stores as the coder properties).
 /// `compressed_bytes` is the raw LZMA2 chunk stream.
 ///
+/// The production path is xzippy's own native chunk orchestration
+/// ([`lzma2::encode_chunk_stream`]): per-chunk LZMA1 sub-streams from
+/// `lazippy::enc`'s encoder, composed into canonical LZMA2 chunks and
+/// validated against the 7z properties byte's dictionary on both sides.
+/// The Phase-1 `lzma-rust2` `Lzma2Writer` stays wired behind it as the
+/// documented fallback for inputs the native path rejects — one production
+/// path, with the wrapper as a backstop only.
+///
 /// # Errors
-/// Returns an error if compression fails.
+/// Returns an error if compression fails on both the native and the fallback
+/// path.
 pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
     let props_byte = dict_size_to_props_byte(dict_size);
+    // The encode window is the dictionary the 7z properties byte declares to
+    // the decoder (rounded up from the request), so the match finder never
+    // reaches past what the receiving side holds.
+    let effective_dict = props_byte_to_dict_size(props_byte)?;
+    match lzma2::encode_chunk_stream(input, CHUNK_PROPS_BYTE, None, effective_dict) {
+        Ok(stream) => Ok((vec![props_byte], stream)),
+        // The native orchestrator accepts every input encode_7z can be
+        // handed (its only rejections are props-byte shapes; the element
+        // here comes from dict_size_to_props_byte and cannot carry them).
+        // The wrapper keeps the path total for any input nonetheless.
+        Err(_) => {
+            let stream = encode_7z_fallback(input, effective_dict)?;
+            Ok((vec![props_byte], stream))
+        }
+    }
+}
 
+/// The LZMA properties byte carried in every native chunk header: the 7zz
+/// defaults, `lc=3/lp=0/pb=2` (preset 6), matching the Phase-1 wrapper's
+/// `LzmaOptions::default`.
+const CHUNK_PROPS_BYTE: u8 = 93;
+
+/// The Phase-1 `lzma-rust2` wrapper, kept as the unsupported-input fallback.
+fn encode_7z_fallback(input: &[u8], dict_size: u32) -> XzippyResult<Vec<u8>> {
     let opts = Lzma2Options {
         lzma_options: {
             let mut o = LzmaOptions::with_preset(6);
@@ -53,8 +91,7 @@ pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>
             .finish()
             .map_err(|e| XzippyError::Backend(e.to_string()))?;
     }
-
-    Ok((vec![props_byte], compressed))
+    Ok(compressed)
 }
 
 #[cfg(test)]
