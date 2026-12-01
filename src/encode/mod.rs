@@ -7,6 +7,12 @@
 //! orchestration lives in [`lzma2`].
 
 pub mod lzma2;
+pub(crate) mod par;
+
+// The chunk-parallel knob's public names — `XZIPPY_PAR_THREADS` engages the
+// parallel framing through `encode_7z`, `XZIPPY_PAR_CHUNK` resizes the
+// fragments; the module docs in [`par`] carry the full contract.
+pub use par::{default_chunk_size, CHUNK_SIZE_MIN, PAR_ENV_CHUNK, PAR_ENV_THREADS};
 
 use std::io::Write;
 
@@ -48,42 +54,66 @@ pub fn dict_size_to_props_byte(dict_size: u32) -> u8 {
 /// # Errors
 /// Returns an error if compression fails on both the native and the
 /// fallback path.
+///
+/// Setting `XZIPPY_PAR_THREADS` to a positive thread count routes this call
+/// through the chunk-parallel framing ([`par`]): the input splits at
+/// fragment boundaries and each fragment encodes through the same per-chunk
+/// path this router owns (the wrapper when the feature is off, the native
+/// persistent orchestration when on), splicing back into one LZMA2 stream.
 pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
+    if let Some(par_config) = par::config_from_env() {
+        return par::encode_7z_parallel(
+            input,
+            dict_size,
+            par_config.threads,
+            par::chunk_size_for(dict_size),
+        );
+    }
+    let (props_byte, effective_dict) = resolve_7z_props(dict_size)?;
+    let stream = encode_fragment(input, effective_dict)?;
+    Ok((vec![props_byte], stream))
+}
+
+/// Resolve the 7z-facing props pair: the properties byte (the dictionary
+/// size encoding) and the effective dictionary it declares, which is what
+/// the match finder may reach with and the decoder builds from the blob.
+pub(crate) fn resolve_7z_props(dict_size: u32) -> XzippyResult<(u8, u32)> {
+    let props_byte = dict_size_to_props_byte(dict_size);
+    let effective_dict = props_byte_to_dict_size(props_byte)?;
+    Ok((props_byte, effective_dict))
+}
+
+/// Encode one fragment through the per-chunk path `encode_7z` owns: the
+/// feature-on native persistent orchestration with the wrapper behind it, or
+/// the bare wrapper when the feature is off. One fragment == one fresh
+/// encoder invocation == one self-contained LZMA2 stream shape (a
+/// dict-reset head, the props byte when present, and the `0x00` end marker).
+fn encode_fragment(input: &[u8], effective_dict: u32) -> XzippyResult<Vec<u8>> {
     #[cfg(feature = "native-lzma2-encode")]
     {
-        encode_7z_native(input, dict_size)
+        match lzma2::encode_lzma2_stream_persistent(input, CHUNK_PROPS_BYTE, effective_dict) {
+            Ok(stream) => Ok(stream),
+            Err(_) => encode_7z_fallback(input, effective_dict),
+        }
     }
     #[cfg(not(feature = "native-lzma2-encode"))]
     {
-        let props_byte = dict_size_to_props_byte(dict_size);
-        let effective_dict = props_byte_to_dict_size(props_byte)?;
-        let stream = encode_7z_fallback(input, effective_dict)?;
-        Ok((vec![props_byte], stream))
+        encode_7z_fallback(input, effective_dict)
     }
 }
 
 /// Native-loving route (feature-gated): the persistent-state LZMA2
 /// orchestration — one LZMA state flowing across chunk boundaries, in the
 /// shape the `lzma-rust2` reference writer streams — driving lazippy's
-/// priced (optimal) parse tier at the route's pinned depth.
+/// priced (optimal) parse tier at the route's pinned depth. The explicit
+/// route stays knob-free: the `XZIPPY_PAR_THREADS` framing engages only
+/// through [`encode_7z`], so the pins that byte-compare the two routes below
+/// hold whatever the environment says.
 #[cfg(feature = "native-lzma2-encode")]
 pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
-    let props_byte = dict_size_to_props_byte(dict_size);
-    // The encode window is the dictionary the 7z properties byte declares to
-    // the decoder (rounded up from the request), so the match finder never
-    // reaches past what the receiving side holds.
-    let effective_dict = props_byte_to_dict_size(props_byte)?;
-    match lzma2::encode_lzma2_stream_persistent(input, CHUNK_PROPS_BYTE, effective_dict) {
-        Ok(stream) => Ok((vec![props_byte], stream)),
-        // The native orchestrator accepts every input encode_7z can be
-        // handed (its only rejections are props-byte shapes; the element
-        // here comes from dict_size_to_props_byte and cannot carry them).
-        // The wrapper keeps the path total for any input nonetheless.
-        Err(_) => {
-            let stream = encode_7z_fallback(input, effective_dict)?;
-            Ok((vec![props_byte], stream))
-        }
-    }
+    let (props_byte, effective_dict) = resolve_7z_props(dict_size)?;
+    let stream = encode_fragment(input, effective_dict)?;
+    Ok((vec![props_byte], stream))
 }
 
 /// The LZMA properties byte carried in every native chunk header: the 7zz

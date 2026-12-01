@@ -19,12 +19,20 @@ encode wall — retained until the priced-tier wall cost comes down).
 | multi-chunk decode support | ✅ (state/dict resets + uncompressed-chunk passthrough) |
 | decode bench | ✅ (2 MiB mixed: native 104.25 MiB/s vs wrapper 101.76 MiB/s) |
 | encode bench | ✅ |
+| chunk-parallel encode (prototype, `perf/par-encode`) | ✅ prototype (`XZIPPY_PAR_THREADS`/`XZIPPY_PAR_CHUNK` knobs; census bundle 4-CPU wall +24% vs our own route at +0.21% bundle ratio, `NOTES.md`) |
 | fuzz | ⬜ |
 
 **Encode backend (default):** `lzma-rust2 v0.16` (`Lzma2Writer`).
 **Encode (experimental):** `native-lzma2-encode` feature wires `encode_7z` to the native
 priced-parse route (lazippy `StreamingLzmaEncoder::with_optimal_parse`), one chunk per
 folder.
+**Encode (parallel prototype):** `XZIPPY_PAR_THREADS` engages the chunk-parallel framing
+in `src/encode/par.rs` — fragments split at `XZIPPY_PAR_CHUNK` (default `max(4 MiB,
+2 x dict)`), encoded concurrently through the per-chunk path `encode_7z` owns, spliced
+into one LZMA2 stream (fragment = fresh writer = `0xE0`/`0x01` dict-reset head, the
+trailing `0x00` stripped, one final `0x00`). Knob off = byte-identical to the legacy
+route (pinned). Receipts: `NOTES.md` (census bundle t=4 gain +24% at 3 MiB chunks,
+ratio +0.21% bundle); the census flip decision rides a 7zippy-side runner change.
 **Decode:** xzippy-owned LZMA2 chunk orchestration in `src/decode/` — control-byte walk
 (big-endian unpacked/compressed size fields), uncompressed-chunk passthrough, and
 dict/state reset semantics — driving lazippy's public `RangeDecoder` and `Dict` through
