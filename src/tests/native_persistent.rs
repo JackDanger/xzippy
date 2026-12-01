@@ -157,7 +157,7 @@ fn persistent_stream_follows_the_reference_chunk_grammar() {
 
 /// The persistent stream must not drift above the per-chunk-reset tier by
 /// more than a run-length margin: persistence's wins are cross-chunk
-/// matches and trained contexts, and the same greedy parse runs under
+/// matches and trained contexts, and the same priced parse runs under
 /// both orchestrations, so sizes stay in band.
 #[test]
 fn persistent_stays_in_band_of_independent_chunks() {
@@ -179,12 +179,15 @@ fn persistent_stays_in_band_of_independent_chunks() {
 }
 
 /// The census-shaped ratio harness. The wrapper (`lzma-rust2`, preset-6
-/// optimal parse + BT4) is the parity target; census architecture
-/// persistence closed the per-chunk-reset gap but the greedy parse keeps
-/// the persistent stream off the wrapper's 2% band on hyperredundant
-/// shapes, so each shape pins its own measured regression band — a
-/// regression guard, not the census parity gate (see the module docs in
-/// `encode::lzma2` and the wire A/B receipts for the ≤1.05 parity verdict).
+/// optimal parse + BT4) is the parity target. Since the priced (optimal)
+/// parse wire-up, the persistent route holds the wrapper's 2% band on the
+/// real and mixed shapes; the degenerate corners — hyperredundant periodic
+/// text and long zero runs, where the engine's own one-shot prices far
+/// tighter than the orchestration's flush/bookkeeping — keep their own
+/// measured regression bands. Each shape pins its own measured regression
+/// band — a regression guard, not the census parity gate (see the module
+/// docs in `encode::lzma2` and the wire A/B receipts for the ≤1.05 parity
+/// verdict).
 mod ratio {
     use super::*;
 
@@ -216,22 +219,28 @@ mod ratio {
         ratio
     }
 
-    /// Hyperredundant periodic text trains the wrapper's optimal parse the
-    /// most; the greedy tier holds ~1.2x here today.
+    /// Hyperredundant periodic text: one repeating distance across the
+    /// whole stream — the priced route's stream holds ~1.19x vs the
+    /// wrapper here (the engine's own one-shot prices 204 bytes where the
+    /// orchestration lands 252; the degenerate shape's flush/bookkeeping
+    /// corner, pinned at its measured band).
     #[test]
     fn text_600kib() {
         let input = b"the quick brown fox jumps over the lazy dog. ".repeat(14_000);
         assert_ratio_at_most(&input, DEFAULT_DICT_SIZE, 1.30);
     }
 
-    /// Mixed regimes already land inside the census noise band.
+    /// Mixed regimes already land inside the census noise band (priced
+    /// measured 1.0050x).
     #[test]
     fn mixed_2mib() {
         assert_ratio_at_most(&fixtures::mixed(2 << 20), DEFAULT_DICT_SIZE, 1.02);
     }
 
-    /// Long zero runs trade greedy-vs-optimal parse decisions on
-    /// rep-distance coding; pinned at today's tier, not the parity band.
+    /// Long zero runs: the engine's paid one-shot prices 810 bytes where
+    /// the orchestration lands 1127 (measured 1.3481x vs the wrapper) —
+    /// run-heavy streams pay the region bookkeeping on tiny outputs;
+    /// pinned at today's measured band.
     #[test]
     fn zeros_5mib() {
         assert_ratio_at_most(&vec![0u8; 5 << 20], DEFAULT_DICT_SIZE, 1.40);
@@ -279,6 +288,9 @@ fn census_dickens_5mib_slice_ratio_and_round_trip() {
         writer.write_all(&input).unwrap();
         writer.finish().unwrap();
     }
+    // The priced (optimal) parse tier holds wrapper parity on real prose
+    // (measured 1.0372x at the matched settings — the census cell's 1.05
+    // target); the greedy tier it replaced sat ~1.23x here.
     let (stream, props) = (
         encode_lzma2_stream_persistent(&input, 93, DEFAULT_DICT_SIZE).unwrap(),
         dict_size_to_props_byte(DEFAULT_DICT_SIZE),
@@ -289,11 +301,8 @@ fn census_dickens_5mib_slice_ratio_and_round_trip() {
         stream.len(),
         compressed.len()
     );
-    // The persistent-state tier lands ~1.23x on real prose today (the
-    // wrapper's optimal parse + BT4 own the rest); the census parity gate
-    // stays with the wrapper until the native parse tier closes this gap.
     assert!(
-        ratio <= 1.30,
+        ratio <= 1.05,
         "dickens slice ratio regression: native {} vs wrapper {} ({ratio:.4}x)",
         stream.len(),
         compressed.len()

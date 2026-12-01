@@ -17,8 +17,11 @@ lazippy = { path = "../lazippy" }
 lzma-rust2 = { version = "0.16", features = ["encoder"] }
 
 [features]
-# Native LZMA2 encode chunk orchestrator — opt-in until its parse tier
-# matches the wrapper's census ratio row (native-lzma2-encode default OFF).
+# Native LZMA2 encode: the persistent-state chunk orchestrator driving
+# lazippy's priced (optimal) parse tier — wrapper ratio parity at ~1:1
+# bench speed (lazippy c326abb census-proxy A/B). default OFF: census and
+# CLI builds opt in via `lazippier/native-lzma2-encode`; the wrapper stays
+# the wire-up's documented fallback.
 native-lzma2-encode = []
 
 [dev-dependencies]

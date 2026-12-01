@@ -35,27 +35,19 @@ pub fn dict_size_to_props_byte(dict_size: u32) -> u8 {
 /// (the dictionary-size encoding that 7z stores as the coder properties).
 /// `compressed_bytes` is the raw LZMA2 chunk stream.
 ///
-/// The production path is xzippy's own native chunk orchestration
-/// ([`lzma2::encode_chunk_stream`]): per-chunk LZMA1 sub-streams from
-/// `lazippy::enc`'s encoder, composed into canonical LZMA2 chunks and
-/// validated against the 7z properties byte's dictionary on both sides.
-/// The Phase-1 `lzma-rust2` `Lzma2Writer` stays wired behind it as the
-/// documented fallback for inputs the native path rejects — one production
-/// path, with the wrapper as a backstop only.
+/// The production route under the `native-lzma2-encode` feature is
+/// [`encode_7z_native`]: xzippy's own persistent-state chunk orchestration
+/// ([`lzma2::encode_lzma2_stream_persistent`]) driving lazippy's priced
+/// (optimal) parse tier — the tier whose A/B held the wrapper's census
+/// ratio row at ~1:1 bench speed, where the greedy parse sat at 1.28
+/// (census v3 receipt: docs/board/sprint-2026-11-30; lazippy c326abb
+/// census-proxy A/B). The Phase-1 `lzma-rust2` `Lzma2Writer` stays wired
+/// behind it as the documented fallback when the native route errors, and
+/// remains the default build's (feature-off) route.
 ///
 /// # Errors
-/// Returns an error if compression fails on both the native and the fallback
-/// path.
-/// Encode the 7z-facing LZMA2 stream.
-///
-/// The default route is the proven lzma-rust2 wrapper: at the census's
-/// matched `-mx=5` settings its optimal parse holds a 0.977 ratio row
-/// against 7zz where the native chunk orchestrator's greedy parser sits at
-/// 1.28 (census v3 receipt: docs/board/sprint-2026-11-30). The native path
-/// (faster per byte, stdlib-only allocation) stays available via
-/// [`encode_7z_native`] and behind the `native-lzma2-encode` feature for
-/// consumers that prefer wall time and re-own the ratio lever once the
-/// encoder's parse tier catches up.
+/// Returns an error if compression fails on both the native and the
+/// fallback path.
 pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
     #[cfg(feature = "native-lzma2-encode")]
     {
@@ -72,7 +64,8 @@ pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>
 
 /// Native-loving route (feature-gated): the persistent-state LZMA2
 /// orchestration — one LZMA state flowing across chunk boundaries, in the
-/// shape the `lzma-rust2` reference writer streams.
+/// shape the `lzma-rust2` reference writer streams — driving lazippy's
+/// priced (optimal) parse tier at the route's pinned depth.
 #[cfg(feature = "native-lzma2-encode")]
 pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
     let props_byte = dict_size_to_props_byte(dict_size);
