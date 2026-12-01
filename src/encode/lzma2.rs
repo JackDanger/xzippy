@@ -5,10 +5,12 @@
 //! codec (and `7zz`) store inside a folder. It is the production LZMA2
 //! path: one persistent LZMA state flows across chunk boundaries, the way
 //! `lzma-rust2`'s `Lzma2Writer` streams, instead of restarting the encoder
-//! per chunk. [`encode_lzma2_stream`] keeps the older per-chunk-reset
-//! ("independent chunks") orchestration below it, expressed through the
-//! same primitives, for callers that explicitly want self-contained
-//! chunks.
+//! per chunk. The drive runs lazippy's priced (optimal) parse tier at
+//! [`PRICED_PARSE_DEPTH`] — the tier whose A/B held the wrapper's ratio
+//! parity at ~1:1 bench speed — and [`encode_lzma2_stream`] keeps the
+//! older per-chunk-reset ("independent chunks") orchestration below it,
+//! expressed through the same primitives, for callers that explicitly want
+//! self-contained chunks.
 //!
 //! ## Persistent-state chunk layout (the `lzma-rust2` shapes)
 //!
@@ -35,7 +37,7 @@
 //! the probability model at the advanced window position while the dict
 //! window carries on.
 
-use lazippy::enc::{encode_lzma_raw, StreamingLzmaEncoder, SubStream};
+use lazippy::enc::{encode_lzma_raw, encode_lzma_raw_optimal, StreamingLzmaEncoder, SubStream};
 
 use crate::error::{XzippyError, XzippyResult};
 
@@ -81,6 +83,14 @@ pub const DEFAULT_CHUNK_SIZE: usize = 64 << 20;
 /// 8 MiB, the preset-6 default.
 pub const DEFAULT_DICT_SIZE: u32 = 8 << 20;
 
+/// The priced (optimal) parse depth the native route drives lazippy's
+/// encoder with: 512 chain-walk steps per position. The lazippy A/B that
+/// landed the tier (lazippy c326abb, `census_proxy` receipt) measured
+/// depth 0 vs 512 differing ≤0.2% on census-real slices while 512 held
+/// wrapper parity and bench speed, so the route pins 512 instead of
+/// plumbing a parse-depth knob through the production signatures.
+const PRICED_PARSE_DEPTH: usize = 512;
+
 /// Compress `input` into a raw LZMA2 chunk stream with one persistent LZMA
 /// state flowing across chunk boundaries — the production path.
 ///
@@ -88,7 +98,11 @@ pub const DEFAULT_DICT_SIZE: u32 = 8 << 20;
 /// match finder's hash chains, the dictionary window, the probability model,
 /// and the rep distances persist across chunk boundaries, so chunks carry
 /// cross-chunk matches and trained literal contexts exactly the way the
-/// `lzma-rust2` reference writer streams. Regions cut at the format's own
+/// `lzma-rust2` reference writer streams. The drive runs lazippy's priced
+/// (optimal) parse tier at [`PRICED_PARSE_DEPTH`] — each drive step prices
+/// the bounded symbol-recipe window against the live probability model and
+/// codes the cheapest path, the tier whose A/B held the wrapper's census
+/// parity. Regions cut at the format's own
 /// chunk ceilings (`UNPACKED_REGION_BUDGET` / `PACKED_REGION_BUDGET`, the
 /// reference writer's `LZMA2_UNCOMPRESSED_LIMIT` / `LZMA2_COMPRESSED_LIMIT`)
 /// and cover it with chunk headers in the reference writer's control
@@ -139,6 +153,9 @@ pub(crate) fn encode_lzma2_stream_persistent(
         lazippy::enc::CHAIN_DEPTH,
     )
     .map_err(|e| XzippyError::Backend(e.to_string()))?
+    // The 7z-facing route drives the priced (optimal) parse tier; see
+    // PRICED_PARSE_DEPTH for the depth's provenance.
+    .with_optimal_parse(PRICED_PARSE_DEPTH)
     .with_region_budgets(UNPACKED_REGION_BUDGET, PACKED_REGION_BUDGET);
 
     // Chunk grammar book-keeping, mirroring the reference writer's flags:
@@ -309,6 +326,26 @@ pub(super) fn encode_chunk_stream(
     Ok(out)
 }
 
+/// The priced one-shot the per-chunk tier encodes slices with:
+/// `lazippy::enc`'s optimal parse at the route's depth, with the greedy
+/// one-shot as the fallback if the priced route errors — the fallback
+/// re-runs the same props/dict validations, so a rejection keeps the shape
+/// the callers already handle while the priced parse owns output sizes.
+fn encode_lzma_raw_priced(
+    input: &[u8],
+    lc: u32,
+    lp: u32,
+    pb: u32,
+    dict_size: u32,
+) -> XzippyResult<Vec<u8>> {
+    match encode_lzma_raw_optimal(input, lc, lp, pb, dict_size, false, PRICED_PARSE_DEPTH) {
+        Ok((_props, packed)) => Ok(packed),
+        Err(_) => encode_lzma_raw(input, lc, lp, pb, dict_size, false)
+            .map(|(_props, packed)| packed)
+            .map_err(|e| XzippyError::Backend(e.to_string())),
+    }
+}
+
 /// Encode one input slice into chunks appended to `out`.
 ///
 /// Slices above one uncompressed-chunk size first try a single LZMA chunk
@@ -325,9 +362,8 @@ fn encode_slice(
     dict_size: u32,
 ) {
     if slice.len() > UNCOMPRESSED_CHUNK_MAX {
-        let packed = encode_lzma_raw(slice, lc, lp, pb, match_dict(dict_size, slice), false)
-            .expect("valid props and dict per parse_props_byte")
-            .1;
+        let packed = encode_lzma_raw_priced(slice, lc, lp, pb, match_dict(dict_size, slice))
+            .expect("valid props and dict per parse_props_byte");
         if packed.len() <= PACKED_CHUNK_MAX && packed.len() + 2 < slice.len() {
             push_lzma_chunk(out, slice.len(), &packed, props_byte);
             return;
@@ -352,9 +388,8 @@ fn encode_small_slice(
     props_byte: u8,
     dict_size: u32,
 ) {
-    let packed = encode_lzma_raw(slice, lc, lp, pb, match_dict(dict_size, slice), false)
-        .expect("valid props and dict per parse_props_byte")
-        .1;
+    let packed = encode_lzma_raw_priced(slice, lc, lp, pb, match_dict(dict_size, slice))
+        .expect("valid props and dict per parse_props_byte");
     if packed.len() + 2 < slice.len() {
         push_lzma_chunk(out, slice.len(), &packed, props_byte);
     } else {

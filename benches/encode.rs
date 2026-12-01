@@ -51,8 +51,20 @@ fn bench_encode(c: &mut Criterion) {
     assert_eq!(out, mixed, "bench sample round-trip mismatch");
 
     group.throughput(Throughput::Bytes(mixed.len() as u64));
+    // The routed production path: `encode_7z` under the feature is the
+    // native priced route; with the feature off this row benches the
+    // wrapper route (see `encode_rust2` below) — use
+    // `cargo bench --features native-lzma2-encode --bench encode` for the
+    // native rows.
     group.bench_function("encode_native_l2m", |b| {
         b.iter(|| xzippy::encode::encode_7z(black_box(&mixed), 262144).unwrap());
+    });
+    // The `native-lzma2-encode` feature's production route made explicit:
+    // the persistent-state orchestrator driving lazippy's priced (optimal)
+    // parse tier, benched against the wrapper (`encode_rust2`).
+    #[cfg(feature = "native-lzma2-encode")]
+    group.bench_function("encode_native_l2m_priced", |b| {
+        b.iter(|| xzippy::encode::encode_7z_native(black_box(&mixed), 262144).unwrap());
     });
     // The retired lzma-rust2 wrapper backend, benched explicitly for A/B
     // against xzippy's production path above (with the same options the
