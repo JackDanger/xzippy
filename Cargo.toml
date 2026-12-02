@@ -31,6 +31,13 @@ criterion = { version = "0.5", features = ["html_reports"] }
 name = "decode"
 harness = false
 
+# Measurement-only: the receipted LZMA1 A/B from the decode campaign's
+# prior slices, re-run on this box/rustc for the emit census. Not a
+# production path; see study/emit-census.md.
+[[bench]]
+name = "lzma1"
+harness = false
+
 [[bench]]
 name = "encode"
 harness = false
