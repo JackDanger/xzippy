@@ -378,3 +378,208 @@ route remains for library callers and stays byte-pinned both ways.
 4. **A/B scope** — two windows x 3 interleaved runs each; a census v16
    receipt on this box (run.sh's `CENSUS_MULTI` cell) would give the
    7zz-relative encode row with the same shapes if a full census is wanted.
+
+---
+
+# Warm-dict fragments (`perf/warm-dict-fragments`) — measured, held
+
+The #11/frag-queue slice's named residue: every spliced fragment resets
+dict+state (a fresh self-contained sub-stream), so cross-fragment matches
+die at every boundary — the measured +0.21% bundle cost at the census's
+3 MiB chunk / 1 MiB dict. This slice asked the original question cold,
+spec-first, and measured both expressible shapes.
+
+Working clone: `/tmp/h2-warm-dict` @ 8d45a33 (xzippy main HEAD), branch
+`perf/warm-dict-fragments`. Shared trees untouched; the 7zippy gate rode
+`/tmp/h2-warm-dict-7zippy` (fresh main clone @ be8429b, its `lazippier`
+path-dep repointed to `/tmp/h2-warm-dict` through Cargo.toml in the
+throwaway clone — the h2-rc-byte pattern).
+
+## 1. The spec answer (read, verified in-tree)
+
+xzippy's decode walker (`src/decode/mod.rs`) owns the LZMA2 chunk-head
+grammar exactly as the reference `LZMA2Dec.c` defines it:
+
+| control | chunk | dict | state | props |
+|---|---|---|---|---|
+| `0x00` | end | — | — | — |
+| `0x01` / `0x02` | uncompressed | reset / KEPT | n/a | n/a |
+| `0x80-0x9F` | LZMA | kept | kept | kept |
+| `0xA0-0xBF` | LZMA | **kept** | reset | kept |
+| `0xC0-0xDF` | LZMA | **kept** | reset | new byte |
+| `0xE0-0xFF` | LZMA | reset | reset | new byte |
+
+Two consequences, verbatim receipts:
+
+- **SHAPE B ("reset the dictionary, keep the encoder state") is not
+  expressible**: no control family pairs a dict reset with state carry —
+  every dict reset (`0xE0`/`0x01`) resets the state with it. The one
+  near-zero-cost warm shape would be the `0x80` family (nothing resets),
+  which needs fragment N−1's final encoder state at fragment N's start —
+  the hard serialization (or 2-pass re-encode) the brief itself rules out
+  against #11's worker fan-out.
+- **No preset-dict concept exists anywhere in the format**: not in the
+  chunk grammar, not in the 7z coder props (and .xz blocks have no
+  cross-block dictionary either). If SHAPE A meant "a header word naming
+  a preset dictionary", it would be DEAD.
+
+- **But SHAPE A under the LZMA2 wire is alive without any new field**,
+  because a splice boundary is a chunk boundary INSIDE one LZMA2 stream:
+  the decoder's window carries the previous fragments' decoded bytes
+  across it automatically (only dict resets clear it). A fragment encoded
+  against the previous fragment's *plaintext tail* — known statically
+  from the input, no encoder state hand-off, no serialization — produces
+  matches whose distances resolve into bytes the decoder already holds.
+  The "preset dict" rides the stream's own dictionary continuity; the
+  framer emits the `0xC0`/`0xA0` families (props re-carried, dict kept)
+  instead of dict-reset heads, and uncompressed heads `0x02` instead of
+  `0x01`.
+
+Encoder-side support was already present: `lzma-rust2` 0.16.5's
+`Lzma2Options::preset_dict` → `LZEncoderData::set_preset_dict` copies
+`min(seed_len, dict_size)` trailing bytes into the window and feeds them
+through `match_finder.skip` (the tree sees the seed — cross-boundary
+matches are found), and `Lzma2Writer::new` flips `dict_reset_needed` to
+false when a seed is set, so the writer emits the continuity heads by
+itself — no control-byte rewriting needed. The wrapper `encode_fragment`
+route (the census production route, feature-off) consumes the seed
+through that field; the `native-lzma2-encode` feature's
+`lazippy::enc::StreamingLzmaEncoder` has no preset surface (`StreamingLZ
+Encoder::new` takes no dictionary content), so under the feature the seed
+stays unconsulted — pinned test, the warm wire byte-equals the cold wire
+there.
+
+Wire-correctness constraint (enforced, the one subtle trap): context
+positions must agree across the boundary. The encoder counts from
+`seed_len` (its window's write position), the decoder's `window_pos`
+counts every byte since the last dict reset (= the whole preceding
+history). They enter only through `pos & mask`, `lp`/`pb` ≤ 4 → masks
+≤ 15 — so fragment starts on a 16-byte grid make them congruent mod 16;
+7z props-byte dict sizes are all multiples of 4096, so the warm split
+grid clamps to a 16-byte multiple (`chunk &= !15`; a seed spanning the
+whole prefix keeps exact agreement regardless). Census chunks (3/4/
+64 Ki-multiples) are unaffected by the clamp.
+
+## 2. The mechanism test (the reclaim is real)
+
+`warm_fragments_reclaim_cross_boundary_matches`: 2 MiB input, two 1 MiB
+fragments, the second a byte-exact repeat of the first (dict 8 MiB ≥ the
+1 MiB boundary distance). Cold splice 735,297 B vs warm 367,879 B — the
+warm fragment collapses to the cross-boundary carry symbols. Walk check:
+cold = 2 dict-reset heads (one per fragment), warm = 1 (stream open
+only). Both streams decode through xzippy's own walker AND the
+lzma-rust2 cross-reader.
+
+## 3. The census-shape rows
+
+The exact v15 bundle (8 smallest silesia+squishy members, 28,790,096 B
+in; `XZIPPY_PAR_THREADS=4 XZIPPY_PAR_CHUNK=3145728`; wrapper route;
+`cargo run --release --example warm_census_map` — the example prints
+every row, `scripts`-class throwaway in `examples/`):
+
+| member | single | cold splice | warm splice | cold vs single | warm vs single |
+|---|---:|---:|---:|---:|---:|
+| engine.wasm | 342,166 | 342,166 | 342,166 | +0.00% | +0.00% |
+| symbols.dwarf | 285,153 | 285,153 | 285,153 | +0.00% | +0.00% |
+| armexe.elf | 437,485 | 437,485 | 437,485 | +0.00% | +0.00% |
+| minjs.min.js | 855,873 | 862,102 | 856,382 | +0.73% | +0.06% |
+| winexe.exe | 1,139,859 | 1,141,168 | 1,140,585 | +0.11% | +0.06% |
+| xml | 453,829 | 457,276 | 455,721 | +0.76% | +0.42% |
+| ooffice | 2,464,032 | 2,474,993 | 2,464,990 | +0.44% | +0.04% |
+| photo.jpg | 6,471,198 | 6,475,001 | 6,473,457 | +0.06% | +0.03% |
+| dickens (not in bundle) | 2,971,249 | 3,024,959 | 2,974,040 | +1.81% | +0.09% |
+| **bundle of 8** | **12,449,595** | **12,475,344** | **12,455,939** | **+0.21%** | **+0.05%** |
+
+- The cold-splice bundle row reproduces the v15 receipt's +0.21% exactly —
+  the instrument is in-family.
+- Warm reclaims ~75% of the splice's residual: +0.21% → +0.05% (reclaim
+  ratio 0.16 of the gap... measured 19,405 B of 25,749 B — 75%). The
+  single-fragment members are byte-identical (no seed, no head change) —
+  the shape costs nothing where no boundary exists.
+- dickens at the census cell (5 MiB slice in the pinned test): single
+  1,529,682 / cold 1,548,055 (+1.20%) / warm 1,530,664 (+0.06%) — the
+  text shape's splice gap collapses to 0.05x.
+- Archive-level (the 7zippy clone; the v15 bundle shape at
+  `7zippy a -mlzma2:1m`): off 12,449,946 / cold 12,475,695 / warm
+  12,456,290 — same ±0.21%→+0.05% story incl. container bytes.
+
+## 4. 7zz interop (the gate the shape had to clear)
+
+Over `/tmp/h2-warm-dict-7zippy` (fresh 7zippy main, patched xzippy path
+dep, vendor 7zz, release build): the WARM archive (`XZIPPY_PAR_THREADS=4
+XZIPPY_PAR_CHUNK=3145728 XZIPPY_PAR_WARM=1`, 8-member bundle) —
+`7zz t` rc0, `7zippy t` rc0, `7zz x` and `7zippy x` both extract
+byte-identical trees (`diff -r`), and our extraction byte-equals the
+bundle source. The cold and knob-off archives read the same way. The
+warm wire is plain LZMA2 mid-stream state-reset-with-dict-continuity —
+every real `.xz` file exercises these heads; the archive test receipts
+it for OUR streams.
+
+## 5. The wall rows (the decision's cost side)
+
+Median of 3 interleaved same-window runs, `taskset -c 0-(t-1)`, quiet
+box verified, two windows (bash A/B in /tmp/h2-warm-dict-work; the same
+bundle, dict 1m, level 5, chunk 3 MiB):
+
+| window | t | 7zz (ms) | ours off | ours cold | ours warm | warm vs cold |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 7,221 | 9,379 | 10,939 | 12,239 | **−11.9%** |
+| 1 | 4 | 1,745 | 3,849 | 2,701 | 3,038 | **−12.5%** |
+| 2 | 1 | 7,437 | 9,639 | 10,789 | 12,083 | **−12.0%** |
+| 2 | 4 | 1,744 | 3,818 | 2,771 | 3,040 | **−9.7%** |
+
+- Baselines in-family: 7zz t=4 1.74-1.75 s and ours-off 3.8-3.85 s match
+  the v15-era rows (7zz ~1.8 s, ours knob-off ~3.9 s); cold-at-t=4 reads
+  the receipted +24-27%-ish gain (+29.8/+27.4% here).
+- The warm cost is the seed's `match_finder.skip` work: one dict-sized
+  BT4 insertion sweep per interior fragment (~dict bytes hashed per
+  boundary — ~40 ms per 1 MiB seed here, 8 interior fragments ≈ the
+  measured ~300 ms at t=4). Both windows agree: **warm pays ~10-12.5% of
+  the splice's wall to reclaim the residual**.
+
+## 6. Decision — HOLD (record-not-land), with the shape receipted
+
+- The cold splice's +0.21% was ALREADY inside the census band (the v15
+  gate read it ≤ +0.5% and landed) — the banking question is only
+  whether the residual is worth its wall price, and it is not: ~10-12.5%
+  of encode wall (the campaign's primary axis — every landed Phase-2
+  slice bought wall: +24% → +57-59% at t=4) for 0.16% of bundle bytes.
+- The trade does NOT invert at bigger dicts on this evidence: the
+  per-boundary ratio gain and the per-boundary seed cost both scale ~
+  linearly with the dict window crossing the boundary, so the wall/bytes
+  exchange rate is roughly the shape's own constant, not a small-dict
+  accident. What WOULD invert it: a seed that lifts the ratio without
+  the upfront match-finder sweep (lazy/deferred insertion of seed
+  positions) — a lazippy/lzma-rust2-side redesign, named below as the
+  only follow-up with headroom. SHAPE B's ceiling is the same +0.05%
+  residual and costs the parallelism — pre-ruled by the brief.
+- Nothing regresses: the knob is off by default and the off/cold wires
+  are byte-pinned against the landed routes (73→77 default, 69-esque →
+  82 native; see below). The branch keeps `XZIPPY_PAR_WARM=1` as a
+  WORKING, receipted prototype — deseeded framer heads live, encore
+  antiquoted for a re-run if a cheap-seed redesign lands upstream.
+
+## Gates
+
+1. In-tree suites: `cargo test --release` = **77 passed / 0 failed**
+   (73 baseline + 4 warm tests); clauses pinned per feature config (the
+   warm wire's mechanism/bands under the wrapper route, native equality
+   under the feature).
+2. fmt clean (`cargo fmt --check`), clippy `-D warnings` clean in both
+   feature configs.
+3. 7zz interop at the archive level — Log 4, rc0 both engines on the
+   warm archive.
+4. Wall A/B — Log 5, two windows (the decision rows).
+5. Native-feature suite re-run — see the commit message / g-runs output.
+
+## Residue (honest leftovers)
+
+1. Cheap-seed redesign (upstream lazippy/lzma-rust2): preset-dict
+   insertion lazy rather than eager — reruns the numbers on the same
+   knob. The wire grammar and xzippy-side plumbing are ready and
+   receipted here.
+2. Native-route warm-dict: needs `StreamingLzmaEncoder`-level seed
+   surface (lazippy side); the pinned native-equality tests keep the
+   seam honest until then.
+3. The census flip (7zippy-side run.sh cells) is moot under HOLD; the
+   receipt's numbers stand for a re-look after (1).

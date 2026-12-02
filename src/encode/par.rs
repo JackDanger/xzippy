@@ -31,11 +31,17 @@
 //!   legacy single-stream path entirely.
 //! - `XZIPPY_PAR_CHUNK` ([`PAR_ENV_CHUNK`]) = the fragment size in bytes,
 //!   clamped up to [`CHUNK_SIZE_MIN`]; unset rides [`default_chunk_size`].
-//!
-//! Deliberately *not* in the prototype (the honest residue): the "warm dict"
-//! variant — fragments handed one shared dict window across boundaries —
-//! would need the per-chunk orchestration to seed a fresh encoder with built
-//! dictionary contents, which neither route supports standalone today.
+//! - `XZIPPY_PAR_WARM` ([`PAR_ENV_WARM`]) = `1` engages the warm-dict
+//!   fragment hand-off: fragment N's encoder opens on a preset dictionary
+//!   built from the input's own bytes before the fragment (the last
+//!   `min(start, dict_size)` of `input` — the previous fragment's window
+//!   contents, static, no encoder state hand-off), and the fragment's
+//!   writer opens on the dict-PRESERVED continuity heads (first LZMA chunk
+//!   `0xC0`-family, incompressible heads `0x02`) instead of dict-reset
+//!   heads. Warm needs the parallel framing engaged and the chunk span on
+//!   a 16-byte grid (clamped); with it off — or under the
+//!   `native-lzma2-encode` feature whose route has no preset-dict surface
+//!   yet — every fragment stays self-contained exactly as below.
 //!
 //! ## The cross-file fragment queue (census v15's granularity lesson)
 //!
@@ -65,6 +71,12 @@ pub const PAR_ENV_THREADS: &str = "XZIPPY_PAR_THREADS";
 /// [`CHUNK_SIZE_MIN`]); unset rides [`default_chunk_size`].
 pub const PAR_ENV_CHUNK: &str = "XZIPPY_PAR_CHUNK";
 
+/// The env knob that engages the warm-dict fragment hand-off: set to `1`
+/// (with the parallel framing engaged) to seed each non-first fragment's
+/// encoder with the input's own preceding bytes and emit dict-preserving
+/// continuity heads.
+pub const PAR_ENV_WARM: &str = "XZIPPY_PAR_WARM";
+
 /// Fragment-size floor: one uncompressed-chunk span. Fragments below this
 /// would pay one chunk header per few hundred input bytes — the parallel
 /// shape's intent is multi-dict slabs, not byte-granular fan-out.
@@ -77,17 +89,23 @@ pub fn default_chunk_size(dict_size: u32) -> usize {
     (4 << 20).max(2usize.saturating_mul(dict_size as usize))
 }
 
-/// The parsed chunk-parallel config: worker-thread ceiling for one encode.
+/// The parsed chunk-parallel config: worker-thread ceiling for one encode,
+/// and whether fragments seed warm dictionaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ParConfig {
     pub threads: usize,
+    pub warm: bool,
 }
 
 /// `Some(config)` when the [`PAR_ENV_THREADS`]-named env value parses to a
 /// positive thread count; `None` leaves `encode_7z` on its legacy
 /// single-stream path (byte-identical behavior there is a pinned test).
 pub(crate) fn config_from_env() -> Option<ParConfig> {
-    threads_from(env::var(PAR_ENV_THREADS).ok().as_deref()).map(|threads| ParConfig { threads })
+    let threads = threads_from(env::var(PAR_ENV_THREADS).ok().as_deref())?;
+    Some(ParConfig {
+        threads,
+        warm: warm_from(env::var(PAR_ENV_WARM).ok().as_deref()),
+    })
 }
 
 /// The thread knob's parse rule: trimmed, `>= 1`. Env-independent (tests pin
@@ -99,6 +117,13 @@ fn threads_from(value: Option<&str>) -> Option<usize> {
     }
     let threads: usize = text.parse().ok()?;
     (threads >= 1).then_some(threads)
+}
+
+/// The warm knob's parse rule: exactly `1` engages seeding; everything else
+/// (unset, empty, junk, `0`) stays off. Env-independent like the other
+/// parsers.
+fn warm_from(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("1")
 }
 
 /// The fragment size the parallel route splits `input` at: the
@@ -123,8 +148,9 @@ fn chunk_from(value: &str) -> Option<usize> {
 }
 
 /// Encode `input` into a raw LZMA2 chunk stream with the fragments encoded
-/// concurrently — the router knob's callee, same return contract as
-/// [`super::encode_7z`]: the 1-byte props blob + the LZMA2 stream.
+/// concurrently, every fragment self-contained (cold, dict-reset head) —
+/// the returned stream bytes equal what the legacy route splices. The
+/// 1-byte props blob + stream contract of [`super::encode_7z`] applies.
 ///
 /// `threads` caps the worker count (`1` = the sequential shape of the same
 /// split); `chunk_size` names the fragment span. Fragment props resolve the
@@ -132,27 +158,59 @@ fn chunk_from(value: &str) -> Option<usize> {
 ///
 /// # Errors
 /// The fragment route's own errors propagate (the splice itself cannot fail).
+#[cfg(test)]
 pub(crate) fn encode_7z_parallel(
     input: &[u8],
     dict_size: u32,
     threads: usize,
     chunk_size: usize,
 ) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
-    let (props_byte, effective_dict) = super::resolve_7z_props(dict_size)?;
-    let stream = encode_stream_parallel(input, effective_dict, threads, chunk_size)?;
-    Ok((vec![props_byte], stream))
+    encode_7z_parallel_config(input, dict_size, threads, chunk_size, false)
 }
 
-/// The parallel LZMA2 stream builder for one file — the single-file
-/// delegation of [`encode_batch_parallel`]. `dict_size` is the *effective*
-/// (props-byte-rounded) dictionary the fragment encoders match against.
-fn encode_stream_parallel(
+/// The warm-dict variant of [`encode_7z_parallel`]: interior fragments seed
+/// their encoder with the input's own preceding bytes and open on the
+/// dict-PRESERVED continuity heads; the first fragment (and every framer's
+/// stream start) stays the dict-reset self-contained shape. Decodable
+/// wherever cold fragments decode — the continuity families are the LZMA2
+/// grammar's own.
+///
+/// # Errors
+/// The fragment route's own errors propagate (the splice itself cannot fail).
+#[cfg(test)]
+pub(crate) fn encode_7z_warm_parallel(
     input: &[u8],
     dict_size: u32,
     threads: usize,
     chunk_size: usize,
-) -> XzippyResult<Vec<u8>> {
-    Ok(encode_batch_parallel(&[input], dict_size, threads, chunk_size)?.remove(0))
+) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
+    encode_7z_parallel_config(input, dict_size, threads, chunk_size, true)
+}
+
+/// The router's callee (`encode_7z` under the env knobs): props pair +
+/// parallel (optionally warm) stream for one input.
+pub(crate) fn encode_7z_from_config(
+    input: &[u8],
+    dict_size: u32,
+    config: ParConfig,
+    chunk_size: usize,
+) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
+    encode_7z_parallel_config(input, dict_size, config.threads, chunk_size, config.warm)
+}
+
+/// The per-file route's body: resolve the props pair, then splice the
+/// (cold or warm) fragment queue over the one input.
+fn encode_7z_parallel_config(
+    input: &[u8],
+    dict_size: u32,
+    threads: usize,
+    chunk_size: usize,
+    warm: bool,
+) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
+    let (props_byte, effective_dict) = super::resolve_7z_props(dict_size)?;
+    let stream =
+        encode_batch_parallel(&[input], effective_dict, threads, chunk_size, warm)?.remove(0);
+    Ok((vec![props_byte], stream))
 }
 
 /// The fragment-queue LZMA2 stream builder over a whole file batch —
@@ -170,22 +228,53 @@ fn encode_stream_parallel(
 /// splice dropping each fragment's trailing `0x00`), and reassembly goes by
 /// fragment index — arbitrary thread scheduling cannot perturb the
 /// assembled streams (the byte-splice tests pin batched == per-file).
+///
+/// `warm` engages the warm-dict hand-off: interior fragments of each file
+/// encode on a preset dictionary holding `min(start, dict_size)` bytes of
+/// the file right before the fragment — the previous fragments' window
+/// contents, static input knowledge, no encoder state hand-off — and the
+/// fragment's fresh writer opens on dict-PRESERVED continuity heads (first
+/// LZMA chunk `0xC0`-family, incompressible heads `0x02`). The split grid
+/// clamps to a 16-byte multiple there: the seed positions the encoder
+/// counts must agree with the decoder's continuing window position through
+/// every context mask (`lp`/`pb` ≤ 4 → masks ≤ 15), and dict sizes off the
+/// props byte are multiples of 4096; a seed spanning the whole prefix (the
+/// props byte riding 40) makes the positions agree exactly, grid-free.
+/// Fragments never seed across a file boundary: each file is its own
+/// folder and its own LZMA2 stream.
 pub(crate) fn encode_batch_parallel(
     files: &[&[u8]],
     dict_size: u32,
     threads: usize,
     chunk_size: usize,
+    warm: bool,
 ) -> XzippyResult<Vec<Vec<u8>>> {
-    let chunk = chunk_size.max(CHUNK_SIZE_MIN);
+    let mut chunk = chunk_size.max(CHUNK_SIZE_MIN);
+    if warm {
+        chunk &= !15;
+    }
     // The whole call's fragment list as flat slices, exactly the spans
     // `input.chunks(chunk)` yields per file — the batched route's fragment
     // boundaries are the per-file route's boundaries, batchwide.
     let mut fragments: Vec<&[u8]> = Vec::with_capacity(files.len());
+    // The per-fragment warm seeds, aligned by queue index: `None` for each
+    // file's first fragment, the file's own preceding bytes (capped at the
+    // dict window) for the others.
+    let mut seeds: Vec<Option<&[u8]>> = Vec::with_capacity(files.len());
     let mut file_fragment_counts: Vec<usize> = Vec::with_capacity(files.len());
     for file in files {
-        let count = file.chunks(chunk).count();
-        file_fragment_counts.push(count);
-        fragments.extend(file.chunks(chunk));
+        let mut start = 0usize;
+        for fragment in file.chunks(chunk) {
+            fragments.push(fragment);
+            seeds.push(if warm && start > 0 {
+                let seed_len = start.min(dict_size as usize);
+                Some(&file[start - seed_len..start])
+            } else {
+                None
+            });
+            start += fragment.len();
+        }
+        file_fragment_counts.push(start.div_ceil(chunk));
     }
     if fragments.is_empty() {
         // Every file empty: an LZMA2 stream is just its end marker.
@@ -211,7 +300,8 @@ pub(crate) fn encode_batch_parallel(
                     if index >= total {
                         break;
                     }
-                    let fragment = super::encode_fragment(fragments[index], dict_size);
+                    let fragment =
+                        super::encode_fragment(fragments[index], dict_size, seeds[index]);
                     done.push((index, fragment));
                 }
                 done
@@ -291,6 +381,17 @@ mod tests {
             "floor clamps tiny slabs"
         );
         assert_eq!(chunk_from("x"), None, "junk rides the default");
+    }
+
+    #[test]
+    fn warm_knob_parse_rule() {
+        assert!(warm_from(Some("1")));
+        assert!(warm_from(Some(" 1 ")), "env whitespace tolerated");
+        assert!(!warm_from(None), "unset stays cold");
+        assert!(!warm_from(Some("")), "empty stays cold");
+        assert!(!warm_from(Some("x")), "junk stays cold");
+        assert!(!warm_from(Some("0")), "zero is off");
+        assert!(!warm_from(Some("2")), "anything but 1 is off");
     }
 
     #[test]

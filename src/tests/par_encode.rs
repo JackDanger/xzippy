@@ -427,6 +427,7 @@ mod fragment_queue {
                         dict,
                         threads,
                         chunk,
+                        false,
                     )
                     .unwrap_or_else(|e| panic!("batched encode failed: {e}"));
                     assert_eq!(
@@ -470,6 +471,260 @@ mod fragment_queue {
         assert_eq!(
             batched, expected,
             "the queue entry point is a per-file drop-in under any env"
+        );
+    }
+}
+
+/// The warm-dict fragment hand-off (the #11 residue): interior fragments
+/// encode on preset dictionaries holding the file's own preceding bytes,
+/// the stream opens on dict-PRESERVED continuity heads per interior
+/// fragment, and the archives stay decodable through xzippy's own walker
+/// and the Phase-1 cross-reader alike.
+mod warm_dict {
+    use super::*;
+
+    /// Round-trip + grammar walk for a warm spliced stream: xzippy's own
+    /// decoder and the `lzma-rust2` cross-reader both decode it, the walk
+    /// resolves the boundary grammar the seeding shape promises — exactly
+    /// one dict-reset head (the stream start; assert exec leaves it to the
+    /// caller's own stream-start check), no dict-reset head ANYWHERE else
+    /// (interior fragment boundaries keep the dictionary), and the chunks
+    /// still cover the input exactly.
+    ///
+    /// Under `native-lzma2-encode` the warm hand-off is unimplemented (the
+    /// native orchestration has no preset-dict surface yet) and the wire
+    /// stays the cold splice's per-fragment dict-reset grammar — the walk
+    /// pins that shape instead.
+    fn assert_warm_round_trip(input: &[u8], dict: u32, threads: usize, chunk: usize) -> usize {
+        let (props, stream) = par::encode_7z_warm_parallel(input, dict, threads, chunk)
+            .unwrap_or_else(|e| panic!("warm parallel encode failed: {e}"));
+        let out = decode_7z(&stream, &props, input.len() as u64)
+            .unwrap_or_else(|e| panic!("own decode failed: {e}"));
+        assert_eq!(&out, input, "own decoder mismatch");
+        let dict_size = props_byte_to_dict_size(props[0]).unwrap();
+        let mut reader_out = Vec::with_capacity(input.len());
+        lzma_rust2::Lzma2Reader::new(&stream[..], dict_size, None)
+            .read_to_end(&mut reader_out)
+            .unwrap_or_else(|e| panic!("lzma-rust2 cross-decode failed: {e}"));
+        assert_eq!(&reader_out, input, "lzma-rust2 cross-decode mismatch");
+
+        let (chunks, props_seen) = walk_stream(&stream);
+        assert_eq!(chunks.last().unwrap().0, 0x00, "stream terminates");
+        for props in &props_seen {
+            assert_eq!(*props, 93, "props-carrying chunks ride preset-6 props");
+        }
+        if cfg!(feature = "native-lzma2-encode") {
+            // Cold-shaped splice: every fragment opens its own dict reset;
+            // only the boundary grammar stays walk-exact.
+        } else {
+            // No chunk AFTER the stream's first may reset the dictionary —
+            // interior fragment boundaries stay dict-preserving (`0xC0`/
+            // `0xA0` family LZMA heads, `0x02` passthrough heads).
+            for (control, _, _) in &chunks[1..chunks.len() - 1] {
+                assert!(
+                    !(*control & 0xE0 == 0xE0 || *control == 0x01),
+                    "dict reset head {control:#04x} after the stream start"
+                );
+            }
+        }
+        let mut unpacked_total = 0usize;
+        for (control, unpacked, packed) in &chunks[..chunks.len() - 1] {
+            if *control >= 0x80 {
+                assert!(*packed <= 65536 && *unpacked <= (2 << 20), "field fit");
+            }
+            unpacked_total += unpacked;
+        }
+        assert_eq!(unpacked_total, input.len(), "chunks cover the input");
+        stream.len()
+    }
+
+    /// Count the dict-reset heads (`0xE0`-family LZMA + `0x01` passthrough)
+    /// a stream carries: one per self-contained fragment, one per STREAM
+    /// under warm seeding.
+    fn dict_reset_heads(stream: &[u8]) -> Vec<u8> {
+        let mut heads = Vec::new();
+        let mut pos = 0usize;
+        while pos < stream.len() {
+            let control = stream[pos];
+            pos += 1;
+            if control == 0x00 {
+                break;
+            }
+            if control >= 0x80 {
+                let packed = u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]) as usize + 1;
+                pos += 4;
+                if control >= 0xC0 {
+                    pos += 1;
+                }
+                pos += packed;
+            } else {
+                let size = u16::from_be_bytes([stream[pos], stream[pos + 1]]) as usize + 1;
+                pos += 2 + size;
+            }
+            if control & 0xE0 == 0xE0 || control == 0x01 {
+                heads.push(control);
+            }
+        }
+        heads
+    }
+
+    /// THE mechanism receipt: a second fragment whose content repeats the
+    /// first's. A cold fragment re-pays its own ramp; the warm fragment's
+    /// match finder finds the copy 1 MiB away (≤ the 8 MiB dict window) and
+    /// the fragment collapses to the carry symbol stream. Under
+    /// `native-lzma2-encode` the seed stays unconsulted and the warm wire
+    /// byte-equals the cold wire — pinned, not skipped.
+    #[test]
+    fn warm_fragments_reclaim_cross_boundary_matches() {
+        let block = fixtures::mixed(1 << 20);
+        let input = block
+            .iter()
+            .chain(block.iter())
+            .copied()
+            .collect::<Vec<u8>>();
+        let dict = DEFAULT_DICT_SIZE; // 8 MiB ≥ the 1 MiB boundary distance
+        let chunk = 1 << 20;
+        let (cold_props, cold) =
+            par::encode_7z_parallel(&input, dict, 4, chunk).expect("cold encode");
+        let (warm_props, warm) =
+            par::encode_7z_warm_parallel(&input, dict, 4, chunk).expect("warm encode");
+        assert_eq!(cold_props, warm_props);
+
+        if cfg!(feature = "native-lzma2-encode") {
+            // The native orchestration has no preset-dict surface: the warm
+            // route must be the cold route's exact bytes under the feature.
+            assert_eq!(cold, warm, "native route ignores warm seeds (pinned no-op)");
+            assert_eq!(
+                decode_7z(&warm, &warm_props, input.len() as u64).unwrap(),
+                input
+            );
+            return;
+        }
+
+        eprintln!(
+            "[warm] reclaimed: cold {} vs warm {} bytes",
+            cold.len(),
+            warm.len()
+        );
+        assert!(
+            warm.len() + 64 < cold.len(),
+            "warm must reclaim the repeated fragment ({} vs {})",
+            warm.len(),
+            cold.len()
+        );
+
+        // The warm stream decodes both ways (the tree's proven paths).
+        assert_eq!(
+            decode_7z(&warm, &warm_props, input.len() as u64).unwrap(),
+            input
+        );
+        let dict_size = props_byte_to_dict_size(warm_props[0]).unwrap();
+        let mut reader_out = Vec::with_capacity(input.len());
+        lzma_rust2::Lzma2Reader::new(&warm[..], dict_size, None)
+            .read_to_end(&mut reader_out)
+            .expect("warm cross-decode");
+        assert_eq!(reader_out, input);
+
+        // The grammar the wire rides: one dict-reset head per fragment
+        // cold, one per STREAM warm.
+        assert_eq!(dict_reset_heads(&cold).len(), 2, "cold: one per fragment");
+        assert_eq!(
+            dict_reset_heads(&warm).len(),
+            1,
+            "warm: stream open only — interior boundaries keep the dictionary"
+        );
+    }
+
+    /// Batched-warm == per-file-warm byte-for-byte across worker counts and
+    /// fragment spans — scheduling cannot perturb the warm bytes either
+    /// (the cold shape's own pin, mirrored).
+    #[test]
+    fn warm_batch_byte_equals_the_per_file_route() {
+        let shapes: Vec<Vec<u8>> = vec![
+            b"the quick brown fox jumps over the lazy dog. ".repeat(14_000),
+            fixtures::mixed(2 << 20),
+            fixtures::mixed(80_000).repeat(3),
+        ];
+        for threads in [1, 4] {
+            for chunk in [usize::MAX, 1 << 20] {
+                let per_file: Vec<Vec<u8>> = shapes
+                    .iter()
+                    .map(|file| {
+                        par::encode_7z_warm_parallel(file, DEFAULT_DICT_SIZE, threads, chunk)
+                            .unwrap()
+                            .1
+                    })
+                    .collect();
+                let batched = par::encode_batch_parallel(
+                    &shapes.iter().map(|s| s.as_slice()).collect::<Vec<_>>(),
+                    DEFAULT_DICT_SIZE,
+                    threads,
+                    chunk,
+                    true,
+                )
+                .unwrap();
+                assert_eq!(
+                    batched, per_file,
+                    "warm batched streams byte-equal the per-file route \
+                     (threads {threads}, chunk {chunk:?})"
+                );
+            }
+        }
+    }
+
+    /// The census text at the census cell: staged dickens 5 MiB at the
+    /// census's 1 MiB dict with 3 MiB fragments — warm vs the same-config
+    /// cold splice and vs the whole-input single-stream census wrapper.
+    /// These are the receipt's decision rows: the band pins the measured
+    /// numbers.
+    #[test]
+    fn warm_census_shape_ratio() {
+        let path = std::path::Path::new("/tmp/7zippy-corpora/silesia/dickens");
+        if !path.exists() {
+            eprintln!("skipping: {path:?} is not staged on this box");
+            return;
+        }
+        let staged = std::fs::read(path).expect("read the staged dickens member");
+        let input: Vec<u8> = staged.iter().take(5 << 20).copied().collect();
+        let dict = CENSUS_DICT_SIZE;
+        let chunk = 3 << 20;
+
+        // The census wrapper on the whole input (the single-stream ideal).
+        let mut opts = lzma_rust2::Lzma2Options::with_preset(6);
+        opts.lzma_options.dict_size = dict;
+        let mut single = Vec::new();
+        {
+            let mut writer = lzma_rust2::Lzma2Writer::new(&mut single, opts);
+            writer.write_all(&input).expect("single write");
+            writer.finish().expect("single finish");
+        }
+        let single = single.len();
+        let cold = par::encode_7z_parallel(&input, dict, 4, chunk)
+            .unwrap()
+            .1
+            .len();
+        let warm = assert_warm_round_trip(&input, dict, 4, chunk);
+        eprintln!(
+            "[warm-census] dickens 5 MiB @ dict 1 MiB chunk 3 MiB: single {single}, cold {cold} \
+             (splice +{:.2}%), warm {warm} ({:.2}% vs single, {:.2}x of the cold splice)",
+            100.0 * (cold as f64 / single as f64 - 1.0),
+            100.0 * (warm as f64 / single as f64 - 1.0),
+            (warm as f64 - single as f64).max(1.0) / (cold as f64 - single as f64).max(1.0)
+        );
+        if cfg!(feature = "native-lzma2-encode") {
+            // Under the feature the seed stays unconsulted: warm == cold.
+            assert_eq!(warm, cold, "native route ignores warm seeds (pinned)");
+            return;
+        }
+        // The pinned bands: the measured rows (see NOTES.md).
+        assert!(
+            warm <= cold,
+            "warm must not exceed the cold splice on the census text shape \
+             ({warm} vs {cold})"
+        );
+        assert!(
+            warm as f64 <= single as f64 * 1.006,
+            "warm stays inside the splice's census band: {warm} vs {single}"
         );
     }
 }

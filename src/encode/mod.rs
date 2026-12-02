@@ -11,8 +11,9 @@ pub(crate) mod par;
 
 // The chunk-parallel knob's public names — `XZIPPY_PAR_THREADS` engages the
 // parallel framing through `encode_7z`, `XZIPPY_PAR_CHUNK` resizes the
-// fragments; the module docs in [`par`] carry the full contract.
-pub use par::{default_chunk_size, CHUNK_SIZE_MIN, PAR_ENV_CHUNK, PAR_ENV_THREADS};
+// fragments, `XZIPPY_PAR_WARM` engages the warm-dict fragment hand-off; the
+// module docs in [`par`] carry the full contract.
+pub use par::{default_chunk_size, CHUNK_SIZE_MIN, PAR_ENV_CHUNK, PAR_ENV_THREADS, PAR_ENV_WARM};
 
 use std::io::Write;
 
@@ -60,17 +61,22 @@ pub fn dict_size_to_props_byte(dict_size: u32) -> u8 {
 /// fragment boundaries and each fragment encodes through the same per-chunk
 /// path this router owns (the wrapper when the feature is off, the native
 /// persistent orchestration when on), splicing back into one LZMA2 stream.
+/// `XZIPPY_PAR_WARM=1` (with the parallel framing engaged) seeds each
+/// interior fragment's encoder with the input's own preceding bytes — the
+/// warm-dict fragment hand-off — riding the wrapper's continuity heads
+/// (the wrapper route; under `native-lzma2-encode` the seed stays
+/// unconsulted, pinned byte-equal to the cold splice).
 pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
     if let Some(par_config) = par::config_from_env() {
-        return par::encode_7z_parallel(
+        return par::encode_7z_from_config(
             input,
             dict_size,
-            par_config.threads,
+            par_config,
             par::chunk_size_for(dict_size),
         );
     }
     let (props_byte, effective_dict) = resolve_7z_props(dict_size)?;
-    let stream = encode_fragment(input, effective_dict)?;
+    let stream = encode_fragment(input, effective_dict, None)?;
     Ok((vec![props_byte], stream))
 }
 
@@ -109,10 +115,11 @@ pub fn encode_7z_with_fragment_queue(
             effective_dict,
             par_config.threads,
             par::chunk_size_for(dict_size),
+            par_config.warm,
         )?,
         None => files
             .iter()
-            .map(|file| encode_fragment(file, effective_dict))
+            .map(|file| encode_fragment(file, effective_dict, None))
             .collect::<XzippyResult<Vec<_>>>()?,
     };
     Ok(streams
@@ -133,19 +140,39 @@ pub(crate) fn resolve_7z_props(dict_size: u32) -> XzippyResult<(u8, u32)> {
 /// Encode one fragment through the per-chunk path `encode_7z` owns: the
 /// feature-on native persistent orchestration with the wrapper behind it, or
 /// the bare wrapper when the feature is off. One fragment == one fresh
-/// encoder invocation == one self-contained LZMA2 stream shape (a
-/// dict-reset head, the props byte when present, and the `0x00` end marker).
-fn encode_fragment(input: &[u8], effective_dict: u32) -> XzippyResult<Vec<u8>> {
+/// encoder invocation == one LZMA2 stream opening at the writer's head, and
+/// (unseeded) a dict-reset head — the `0x00` end marker stripped by the
+/// splice.
+///
+/// `warm_seed` is the warm-dict fragment hand-off (the #11 residue): the
+/// previous fragment's trailing bytes — deterministic from the input, no
+/// encoder state hand-off — feeding the fragment's encoder as a preset
+/// dictionary. The wrapper's writer knows the continuity grammar: with a
+/// preset dict its first LZMA chunk rides the `0xC0`-family control (props
+/// and state reset with the dictionary PRESERVED) and incompressible
+/// stretches open on `0x02` (dictionary preserved), so the spliced stream
+/// keeps the decoder's window across the boundary while the state resets —
+/// decodable by any conformant LZMA2 decoder and `7zz` (every `.xz` file
+/// carries these heads; xzippy's walker's `0xC0-0xDF` row owns them). The
+/// native persistent orchestration has no preset-dict surface today
+/// (`StreamingLzmaEncoder::new` has no dictionary-content input): under the
+/// feature the seed stays unconsulted and fragments stay self-contained.
+fn encode_fragment(
+    input: &[u8],
+    effective_dict: u32,
+    warm_seed: Option<&[u8]>,
+) -> XzippyResult<Vec<u8>> {
     #[cfg(feature = "native-lzma2-encode")]
     {
+        let _ = warm_seed; // no preset-dict surface in the native route yet
         match lzma2::encode_lzma2_stream_persistent(input, CHUNK_PROPS_BYTE, effective_dict) {
             Ok(stream) => Ok(stream),
-            Err(_) => encode_7z_fallback(input, effective_dict),
+            Err(_) => encode_7z_fallback(input, effective_dict, warm_seed),
         }
     }
     #[cfg(not(feature = "native-lzma2-encode"))]
     {
-        encode_7z_fallback(input, effective_dict)
+        encode_7z_fallback(input, effective_dict, warm_seed)
     }
 }
 
@@ -159,7 +186,7 @@ fn encode_fragment(input: &[u8], effective_dict: u32) -> XzippyResult<Vec<u8>> {
 #[cfg(feature = "native-lzma2-encode")]
 pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
     let (props_byte, effective_dict) = resolve_7z_props(dict_size)?;
-    let stream = encode_fragment(input, effective_dict)?;
+    let stream = encode_fragment(input, effective_dict, None)?;
     Ok((vec![props_byte], stream))
 }
 
@@ -169,12 +196,20 @@ pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, 
 #[cfg(feature = "native-lzma2-encode")]
 const CHUNK_PROPS_BYTE: u8 = 93;
 
-/// The Phase-1 `lzma-rust2` wrapper, kept as the unsupported-input fallback.
-fn encode_7z_fallback(input: &[u8], dict_size: u32) -> XzippyResult<Vec<u8>> {
+/// The Phase-1 `lzma-rust2` wrapper, kept as the unsupported-input fallback —
+/// and the warm-dict route: `warm_seed` rides [`Lzma2Options`]'s existing
+/// `preset_dict` field, with the writer opening on the dict-PRESERVED
+/// continuity heads the seed implies.
+fn encode_7z_fallback(
+    input: &[u8],
+    dict_size: u32,
+    warm_seed: Option<&[u8]>,
+) -> XzippyResult<Vec<u8>> {
     let opts = Lzma2Options {
         lzma_options: {
             let mut o = LzmaOptions::with_preset(6);
             o.dict_size = dict_size;
+            o.preset_dict = warm_seed.map(<[u8]>::to_vec);
             o
         },
         ..Lzma2Options::with_preset(6)

@@ -41,6 +41,15 @@ the #58-era `ceil(cpus/par)` file-job fan-out with the knob's worker count. The
 single-file route delegates to the queue core (`min(threads, fragments)` workers),
 so its bytes stay pinned; census-bundle A/B: 4-CPU wall +57–59%, 2-CPU +33%,
 knob=1 within ±5%, archives byte-identical per run.
+**Encode (warm-dict fragments, `XZIPPY_PAR_WARM=1`, WIP branch):** interior
+fragments seed their encoder with the file's own preceding bytes (static
+plaintext, no serialization) and open on dict-preserved continuity heads
+(`0xC0`/`0xA0` LZMA families, `0x02` passthrough) — the LZMA2 grammar has no
+preset-dict field; stream continuity carries it. Wrapper route only (the
+feature gate keeps the native route seedless, pinned byte-equal to cold).
+Measured at the census bundle: splice residual +0.21% → **+0.05%**, BUT ~10–
+12.5% encode-wall cost per boundary (two windows) — recorded HOLD in
+`NOTES.md`; knob stays off-default, off/cold wires byte-pinned.
 **Decode:** xzippy-owned LZMA2 chunk orchestration in `src/decode/` — control-byte walk
 (big-endian unpacked/compressed size fields), uncompressed-chunk passthrough, and
 dict/state reset semantics — driving lazippy's public `RangeDecoder` and `Dict` through
