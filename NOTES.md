@@ -263,3 +263,118 @@ regression-free (faster, g5).
    its own unpacked-size policy (different from ours per-config); the
    oracle gates here prove the walker/7zz both read our streams, not
    that our block sizing matches theirs.
+
+---
+
+# Fragment-granular work queue (`perf/frag-queue`) — census v15's named fix
+
+Census v15 measured the honest consequence of #58's coordinator shape: with
+budget-2 and 8 files, `ceil(cpus/par) = 1` file job keeps its two chunk-threads
+serializing what two single-threaded file jobs would have overlapped — the
+2-CPU encode row regressed 1.66→1.80. This slice implements the receipt's
+named fix: the total fragment list across the whole encode call's file set
+forms ONE queue, and `threads` workers pull fragment jobs off it.
+
+## Design choice — batched API in xzippy, NOT CLI-driven framing
+
+Two surfaces were allowed; the batched API is the cleaner one, kept:
+
+- **The splice semantics stay in the format's owner.** Fragment framing (the
+  per-fragment dict-reset head, the trailing `0x00` strip, the one final
+  end marker, the props resolution) is LZMA2 wire knowledge. Driving it from
+  7zippy's `cmd_add` would teach the CLI those bytes and split that knowledge
+  across two repos — wrong layer, twice-maintained.
+- **The env knobs' meaning survives untouched.** `XZIPPY_PAR_THREADS` still
+  reads "a positive thread count engaging the parallel framing, `1` = the
+  sequential shape of the same split"; in the batched route it is the queue's
+  worker count across the whole call's fragment set. `XZIPPY_PAR_CHUNK` is
+  literally the same read (`chunk_size_for`) routing to the same fragments.
+- **The per-file route is provably untouchable.** `encode_stream_parallel`
+  became a one-file delegation to `encode_batch_parallel(&[input], ...)`
+  (same worker count `min(threads, fragments)`, same index-addressed
+  reassembly), so per-file `encode_7z` keeps #11's bytes by construction —
+  and by the pinned tests (both feature configs, both knob states).
+
+The CLI side rides a new optional `Coder::encode_all` hook (default `None`,
+default fan-out unchanged) and `encode_single_coder_folders_batched` in the
+pipeline; `Lzma2Coder` implements `encode_all` through
+`lazippier::encode::encode_7z_with_fragment_queue(files, dict)`. `cmd_add`
+takes the queue route only when the knob is engaged (`> 1`) and the coder has
+a batched route; everything else (other coders, bad method specs, empty file
+sets) falls through to the #58-era fan-out byte- and budget-identically. A
+knob of `1` keeps the #58 shape deliberately: the queue would run one worker
+while the fan-out could overlap files.
+
+## Byte-identity pins (the archive bytes do not move)
+
+- xzippy: `fragment_queue_batch_byte_equals_the_per_file_routes` — six shapes
+  (empty, 1-byte, prose, mixed, random, 2 MiB mixed) x 2 dicts x threads
+  {1,2,4} x chunk spans {unsplit, 1 MiB}: the batched queue's per-file streams
+  byte-equal the per-file route's (`encode_7z_parallel` per call) and decode
+  round-trip through xzippy's own decoder; `fragment_queue_router_stays_per_file_identity`
+  — `encode_7z_with_fragment_queue` vs plain `encode_7z` under WHATEVER
+  environment the caller exports (both read the same knobs).
+- CLI boundary: the A/B harness `cmp`s the baseline binary's archive against
+  the treatment binary's archive on every run (both engines, same knobs,
+  same bundle) — 12/12 runs byte-identical, and `7zz t` reads the
+  queue-produced archive ("Everything is Ok").
+
+## Gates
+
+1. `cargo test --release` (default) **71 passed / 0 failed** and with
+   `--features native-lzma2-encode` **76 passed / 0 failed** (69/74 pre-change
+   + the 2 new queue pins).
+2. Route-interaction: 7zippy clone `/tmp/h2-frag-queue-7zippy` (clean main
+   `169fa5e`) with `/tmp/lazippier` -> this clone: `cargo test --workspace`
+   **230 passed / 0 failed / 2 ignored** (the budget table tests included).
+3. `PATH=<7zippy>/vendor/bin:$PATH make oracle-check` from that clone —
+   **230 passed / 0 failed** (2 informational layer7 rows skipped per the
+   target), real 7zz round-trips across the whole battery.
+4. A/B wall rows on the census bundle shape (the regime `run.sh`'s
+   `CENSUS_MULTI` cell rides: the 8 smallest silesia+squishy members, 28 790
+   096 bytes in, `XZIPPY_PAR_THREADS=$t XZIPPY_PAR_CHUNK=3145728`,
+   `taskset -c 0-(t-1)`, default-feature CLI builds = the census binary's
+   wrapper encode route, median-of-3 interleaved, quiet box verified, two
+   windows), baseline = unmodified xzippy main (`e0b0d04`) + stock 7zippy
+   main built through the same clone and same `/tmp/lazippy`:
+
+   | t | base (#58-era) | treat (frag queue) | delta window 1 | delta window 2 |
+   |---|---|---|---|---|
+   | 1 | 9.00 s / 9.42 s | 9.11 s / 9.66 s | −1.22% | −2.54% |
+   | 2 | 7.44 s / 7.22 s | 5.02 s / 4.79 s | **+32.6%** | **+33.7%** |
+   | 4 | 6.85 s / 6.38 s | 2.81 s / 2.73 s | **+58.9%** | **+57.1%** |
+
+   The landing bar (`>= +10%` at 4 CPUs over the v15-era coordinator
+   config) clears ~5x; no row moves worse than ±5% (the knob=1 row rides
+   the identical worker count/schedule and stays inside the ±5% band both
+   windows). Ratio: baseline and treatment archives `cmp`-identical per
+   run, so the v15 ratio band (+0.21% bundle at the 3 MiB chunk) is held
+   byte-exactly by #11's splice, which this slice does not touch.
+5. `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` green
+   in both repos (one `type` definition each added for
+   `FinishedFragment` / `PackedFolder` per clippy's own diagnosis).
+
+(Local box: 4-core Neoverse-V1, so the t=4 rows run the entire box — the
+quiet-box check inside the harness aborts on any concurrent cargo/make/7zz.)
+
+## Decision
+
+**LAND** — every gate green, the t=4 bar cleared ~5x, ratio untouched. The
+fragment queue is now the production shape the census rides; the per-file
+route remains for library callers and stays byte-pinned both ways.
+
+## Residue (honest leftovers)
+
+1. **Warm-dict fragments** — still the #11 residue (this slice changed
+   scheduling only); unchanged ratio band means the same boundary-cut cost
+   rides at bigger dictionaries until the preset-dict hand-off lands.
+2. **Knob=1 semantics** — the CLI keeps the #58 fan-out at `XZIPPY_PAR_THREADS=1`
+   (a queue worker of 1 would give up the file overlap); documented in the
+   `cmd_add` comment.
+3. **Sibling coders** — only `Lzma2Coder` implements `encode_all`; the
+   lazippy LZMA1 route (and every Phase-1 wrapper coder) still rides the
+   #58-era fan-out when the knob is set. The hook's shape lets each sibling
+   adopt the queue when its own persistent encoder is queue-clean.
+4. **A/B scope** — two windows x 3 interleaved runs each; a census v16
+   receipt on this box (run.sh's `CENSUS_MULTI` cell) would give the
+   7zz-relative encode row with the same shapes if a full census is wanted.

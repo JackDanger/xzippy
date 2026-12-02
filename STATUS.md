@@ -20,6 +20,7 @@ encode wall — retained until the priced-tier wall cost comes down).
 | decode bench | ✅ (2 MiB mixed: native 104.25 MiB/s vs wrapper 101.76 MiB/s) |
 | encode bench | ✅ |
 | chunk-parallel encode (prototype, `perf/par-encode`) | ✅ prototype (`XZIPPY_PAR_THREADS`/`XZIPPY_PAR_CHUNK` knobs; census bundle 4-CPU wall +24% vs our own route at +0.21% bundle ratio, `NOTES.md`) |
+| fragmented work queue (`perf/frag-queue`) | ✅ (`encode_7z_with_fragment_queue`: one queue over the whole call's file set, knob threads = queue workers; census-bundle A/B vs the #58-era coordinator: 4-CPU wall +57–59%, 2-CPU +33%, knob=1 within ±5%, archives byte-identical; `NOTES.md`) |
 | fuzz | ⬜ |
 
 **Encode backend (default):** `lzma-rust2 v0.16` (`Lzma2Writer`).
@@ -33,6 +34,13 @@ into one LZMA2 stream (fragment = fresh writer = `0xE0`/`0x01` dict-reset head, 
 trailing `0x00` stripped, one final `0x00`). Knob off = byte-identical to the legacy
 route (pinned). Receipts: `NOTES.md` (census bundle t=4 gain +24% at 3 MiB chunks,
 ratio +0.21% bundle); the census flip decision rides a 7zippy-side runner change.
+**Encode (fragment queue):** `encode_7z_with_fragment_queue` batches a whole file
+set through ONE index-addressed queue (`par::encode_batch_parallel`); the 7zippy
+CLI's LZMA2 coder rides it when `XZIPPY_PAR_THREADS` is engaged (> 1), replacing
+the #58-era `ceil(cpus/par)` file-job fan-out with the knob's worker count. The
+single-file route delegates to the queue core (`min(threads, fragments)` workers),
+so its bytes stay pinned; census-bundle A/B: 4-CPU wall +57–59%, 2-CPU +33%,
+knob=1 within ±5%, archives byte-identical per run.
 **Decode:** xzippy-owned LZMA2 chunk orchestration in `src/decode/` — control-byte walk
 (big-endian unpacked/compressed size fields), uncompressed-chunk passthrough, and
 dict/state reset semantics — driving lazippy's public `RangeDecoder` and `Dict` through
