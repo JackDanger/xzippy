@@ -399,9 +399,15 @@ fn dist_state_for(len: u32) -> usize {
 /// Literal sub-coder index: `(prev_byte >> (8 - lc)) | ((pos & lp_mask) << lc)`.
 #[inline(always)]
 fn literal_sub_index(prev: u8, pos: usize, lp_mask: usize, lc_bits: u8) -> usize {
-    let low = (prev >> (8 - lc_bits)) as usize;
-    let high = (pos & lp_mask) << lc_bits;
-    low + high
+    if lc_bits == 0 {
+        // lc = 0 is a *header-controlled* value (legal per the LZMA2 spec);
+        // the context low term is then 0 and `prev >> 8` would be an
+        // overflow shift — real reachable UB the fuzz harness found (see
+        // fuzz/crashes in 7zippy's fuzz/container-parser).
+        return pos & lp_mask;
+    }
+    let low = (prev >> (8usize - lc_bits as usize)) as usize;
+    low + ((pos & lp_mask) << lc_bits)
 }
 
 fn fresh<const N: usize>() -> [u16; N] {
@@ -410,4 +416,27 @@ fn fresh<const N: usize>() -> [u16; N] {
 
 fn fresh2<const N: usize, const M: usize>() -> [[u16; N]; M] {
     [[PROB_INIT; N]; M]
+}
+#[cfg(test)]
+mod lit_sub_tests {
+    use super::literal_sub_index;
+
+    /// The regression the fuzz harness found: lc = 0 must not shift by 8.
+    #[test]
+    fn lc_zero_has_no_context_low_term() {
+        // lc = 0: index = pos & lp_mask only (no prev term).
+        assert_eq!(literal_sub_index(0xFF, 0b1010, 0b11, 0), 0b10);
+        assert_eq!(literal_sub_index(0x42, 0x1234, 0, 0), 0);
+    }
+
+    #[test]
+    fn lc_matches_index_formula() {
+        // lc = 4: (prev >> 4) + ((pos & mask) << 4); the low term occupies
+        // the low lc bits, so with prev=0xAB/pos=0b0110: 0xA + 2<<4 = 42.
+        assert_eq!(literal_sub_index(0xAB, 0b0110, 0b11, 4), 0xA + (0b10 << 4));
+        // lc = 8 (border): full prev byte as context.
+        assert_eq!(literal_sub_index(0xAB, 0x5, 0, 8), 0xAB);
+        // lp_mask = 0 (lp = 0): high term contributes nothing at any lc.
+        assert_eq!(literal_sub_index(0xAB, 7, 0, 4), 0xA);
+    }
 }
