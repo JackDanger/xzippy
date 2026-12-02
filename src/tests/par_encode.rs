@@ -380,3 +380,96 @@ mod ratio {
             .len()
     }
 }
+
+/// The cross-file fragment queue (the batched route): the whole file set's
+/// fragments pull off one queue, and the per-file stream bytes stay
+/// byte-identical to the per-file route's under the same knobs — only the
+/// scheduling moves. The batched feature-queue entry point itself
+/// ([`crate::encode::encode_7z_with_fragment_queue`]) rides the env knobs
+/// without the tests touching process env: the public-router comparison
+/// below holds whatever the caller's environment says (the screens the
+/// census or a shell exports are the caller's, and both routes read the
+/// exact same knobs).
+mod fragment_queue {
+    use super::*;
+
+    fn batch_streams(files: &[Vec<u8>], dict: u32, threads: usize, chunk: usize) -> Vec<Vec<u8>> {
+        files
+            .iter()
+            .map(|file| {
+                par::encode_7z_parallel(file, dict, threads, chunk)
+                    .unwrap_or_else(|e| panic!("parallel encode failed: {e}"))
+                    .1
+            })
+            .collect()
+    }
+
+    /// The batched queue's per-file streams byte-equal the per-file route's
+    /// streams (`encode_7z_parallel` per call) across worker counts and
+    /// fragment spans — the same bytes whatever group a fragment encoded
+    /// in, and round-tripping through xzippy's own decoder either way.
+    #[test]
+    fn fragment_queue_batch_byte_equals_the_per_file_routes() {
+        let shapes: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"x".to_vec(),
+            b"the quick brown fox jumps over the lazy dog. ".repeat(2_000),
+            fixtures::mixed(80_000),
+            fixtures::random_seeded(64 * 1024),
+            fixtures::mixed(2 << 20),
+        ];
+        for dict in [DEFAULT_DICT_SIZE, CENSUS_DICT_SIZE] {
+            for threads in [1, 2, 4] {
+                for chunk in [usize::MAX, 1 << 20] {
+                    let expected = batch_streams(&shapes, dict, threads, chunk);
+                    let batched = par::encode_batch_parallel(
+                        &shapes.iter().map(|s| s.as_slice()).collect::<Vec<_>>(),
+                        dict,
+                        threads,
+                        chunk,
+                    )
+                    .unwrap_or_else(|e| panic!("batched encode failed: {e}"));
+                    assert_eq!(
+                        batched, expected,
+                        "batched streams byte-equal the per-file route \
+                         (dict {dict}, threads {threads}, chunk {chunk})"
+                    );
+                    for (file, stream) in shapes.iter().zip(&batched) {
+                        let props = props_blob(dict);
+                        let out = decode_7z(stream, &props, file.len() as u64)
+                            .unwrap_or_else(|e| panic!("batched stream decode failed: {e}"));
+                        assert_eq!(&out, file, "batched stream round-trips");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The public router: `encode_7z_with_fragment_queue` must stay
+    /// per-file byte-identical to plain `encode_7z` whatever the
+    /// environment says — both read the same knobs, so the pin holds knob
+    /// off (both routes on the legacy single-stream shape, the queue
+    /// degenerate) and knob on (both through the fragment queue) alike.
+    #[test]
+    fn fragment_queue_router_stays_per_file_identity() {
+        let shapes: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"x".to_vec(),
+            b"the quick brown fox jumps over the lazy dog. ".repeat(1_000),
+            fixtures::mixed(80_000),
+        ];
+        let expected: Vec<(Vec<u8>, Vec<u8>)> = shapes
+            .iter()
+            .map(|file| encode_7z(file, DEFAULT_DICT_SIZE).unwrap())
+            .collect();
+        let batched = crate::encode::encode_7z_with_fragment_queue(
+            &shapes.iter().map(|s| s.as_slice()).collect::<Vec<_>>(),
+            DEFAULT_DICT_SIZE,
+        )
+        .unwrap();
+        assert_eq!(
+            batched, expected,
+            "the queue entry point is a per-file drop-in under any env"
+        );
+    }
+}

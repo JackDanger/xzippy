@@ -35,12 +35,25 @@
 //! Deliberately *not* in the prototype (the honest residue): the "warm dict"
 //! variant — fragments handed one shared dict window across boundaries —
 //! would need the per-chunk orchestration to seed a fresh encoder with built
-//! dictionary contents, which neither route supports standalone today; and a
-//! worker pool capping the total thread count against the caller's own
-//! fan-out (the census CLI fans files out one folder per file, so a file's
-//! fragment workers can oversubscribe its cores).
+//! dictionary contents, which neither route supports standalone today.
+//!
+//! ## The cross-file fragment queue (census v15's granularity lesson)
+//!
+//! A worker pool capping the total thread count against the caller's own
+//! fan-out ran per FILE: the census CLI fans files out one folder per file,
+//! so the #58-era coordinator keeps `ceil(cpus/par)` file jobs whose chunk
+//! threads serialize what single-threaded file jobs would have overlapped
+//! (census v15: 1.66→1.80 at the 2-CPU row on the 8-file bundle shape).
+//! [`encode_batch_parallel`] is the measured fix: the whole `encode_7z`
+//! call's file set (through the public
+//! [`super::encode_7z_with_fragment_queue`]) hands ONE fragment-granular
+//! queue to up to `threads` workers, and workers interleave different
+//! files' fragments at the tail. Only the scheduling moves — fragments stay
+//! self-contained per-file sub-streams with the same splice semantics, so
+//! the archive bytes are identical (pinned by the byte-splice tests).
 
 use std::env;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::{XzippyError, XzippyResult};
 
@@ -99,6 +112,10 @@ pub(crate) fn chunk_size_for(dict_size: u32) -> usize {
         .unwrap_or_else(|| default_chunk_size(dict_size))
 }
 
+/// One finished fragment: its queue index and the stream (or error) its
+/// encode produced.
+type FinishedFragment = (usize, Result<Vec<u8>, XzippyError>);
+
 /// The chunk knob's parse rule (floors at [`CHUNK_SIZE_MIN`]).
 fn chunk_from(value: &str) -> Option<usize> {
     let chunk: usize = value.trim().parse().ok()?;
@@ -126,7 +143,8 @@ pub(crate) fn encode_7z_parallel(
     Ok((vec![props_byte], stream))
 }
 
-/// The parallel LZMA2 stream builder. `dict_size` is the *effective*
+/// The parallel LZMA2 stream builder for one file — the single-file
+/// delegation of [`encode_batch_parallel`]. `dict_size` is the *effective*
 /// (props-byte-rounded) dictionary the fragment encoders match against.
 fn encode_stream_parallel(
     input: &[u8],
@@ -134,51 +152,111 @@ fn encode_stream_parallel(
     threads: usize,
     chunk_size: usize,
 ) -> XzippyResult<Vec<u8>> {
+    Ok(encode_batch_parallel(&[input], dict_size, threads, chunk_size)?.remove(0))
+}
+
+/// The fragment-queue LZMA2 stream builder over a whole file batch —
+/// `files`' fragment lists (file order, then fragment order) form ONE queue,
+/// and up to `threads` workers pull fragment jobs off it: workers interleave
+/// different files' fragments at the tail instead of every file owning its
+/// own worker group (the census v15 lesson — with the CPU budget all inside
+/// one file job's chunk threads, the single-threaded file jobs' overlap is
+/// lost). Returns one finished LZMA2 stream per file, in input order.
+///
+/// The queue decides only who encodes what, never what the bytes are: the
+/// fragment list each file splits at is the single-file route's own, every
+/// fragment encodes self-contained through the same per-chunk path
+/// ([`super::encode_fragment`], one dict-reset head per fragment, the
+/// splice dropping each fragment's trailing `0x00`), and reassembly goes by
+/// fragment index — arbitrary thread scheduling cannot perturb the
+/// assembled streams (the byte-splice tests pin batched == per-file).
+pub(crate) fn encode_batch_parallel(
+    files: &[&[u8]],
+    dict_size: u32,
+    threads: usize,
+    chunk_size: usize,
+) -> XzippyResult<Vec<Vec<u8>>> {
     let chunk = chunk_size.max(CHUNK_SIZE_MIN);
-    let chunks: Vec<&[u8]> = input.chunks(chunk).collect();
-    // Contiguous equal-width slabs: worker w encodes fragments
-    // `[w*per_worker, (w+1)*per_worker)` in chunk order, so arbitrary thread
-    // scheduling never perturbs the assembled stream — each worker's own
-    // slab concatenation joins 1:1 into input order.
-    let workers = threads.max(1).min(chunks.len()).max(1);
-    let per_worker = chunks.len().div_ceil(workers);
-    let mut slabs: Vec<Result<Vec<u8>, XzippyError>> = Vec::with_capacity(workers);
+    // The whole call's fragment list as flat slices, exactly the spans
+    // `input.chunks(chunk)` yields per file — the batched route's fragment
+    // boundaries are the per-file route's boundaries, batchwide.
+    let mut fragments: Vec<&[u8]> = Vec::with_capacity(files.len());
+    let mut file_fragment_counts: Vec<usize> = Vec::with_capacity(files.len());
+    for file in files {
+        let count = file.chunks(chunk).count();
+        file_fragment_counts.push(count);
+        fragments.extend(file.chunks(chunk));
+    }
+    if fragments.is_empty() {
+        // Every file empty: an LZMA2 stream is just its end marker.
+        return Ok(files.iter().map(|_| vec![0x00]).collect());
+    }
+    let total = fragments.len();
+    // Workers cap at the fragment count (a worker with no fragment left is
+    // a wasted spawn); `1` = the sequential shape of the same queue.
+    let workers = threads.max(1).min(total).max(1);
+    let next = AtomicUsize::new(0);
+    // One finished-fragment list per worker, reassembled by index after the
+    // scope joins — the pull order is whatever the scheduler interleaved,
+    // the splice order never is.
+    let mut claimed: Vec<Vec<FinishedFragment>> = Vec::with_capacity(workers);
+    let mut crashed: Option<String> = None;
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
-        for worker in 0..workers {
-            // Clamp so a tail worker with an empty slab range stays a
-            // no-op (5 fragments over 4 workers leaves worker 3 empty).
-            let from = (worker * per_worker).min(chunks.len());
-            let to = ((worker + 1) * per_worker).min(chunks.len()).max(from);
-            // Peeled off per worker so no shared structure moves into more
-            // than one closure (the fragment slices themselves are `Copy`).
-            let slab_fragments: Vec<&[u8]> = chunks[from..to].to_vec();
-            handles.push(scope.spawn(move || {
-                let mut slab = Vec::new();
-                for piece in slab_fragments {
-                    let fragment = super::encode_fragment(piece, dict_size)?;
-                    // Each fragment ends in its own 0x00 marker; the splice
-                    // drops it and the caller appends the one 0x00.
-                    slab.extend_from_slice(&fragment[..fragment.len() - 1]);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut done: Vec<FinishedFragment> = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= total {
+                        break;
+                    }
+                    let fragment = super::encode_fragment(fragments[index], dict_size);
+                    done.push((index, fragment));
                 }
-                Ok(slab)
+                done
             }));
         }
         for handle in handles {
-            slabs.push(handle.join().unwrap_or_else(|panicked| {
-                Err(XzippyError::Backend(format!(
-                    "chunk-parallel encode worker crashed: {panicked:?}"
-                )))
-            }));
+            claimed.push(match handle.join() {
+                Ok(done) => done,
+                Err(panicked) => {
+                    if crashed.is_none() {
+                        crashed = Some(format!("fragment-queue worker crashed: {panicked:?}"));
+                    }
+                    Vec::new()
+                }
+            });
         }
     });
-    let mut out = Vec::with_capacity(input.len() / 2 + 16);
-    for slab in slabs {
-        out.extend_from_slice(&slab?);
+    if let Some(message) = crashed {
+        // A crashed worker lost whatever fragments it had claimed, so the
+        // batch's streams cannot be completed honestly.
+        return Err(XzippyError::Backend(message));
     }
-    // The sole 0x00 end marker terminates the assembled stream.
-    out.push(0x00);
-    Ok(out)
+    let mut finished: Vec<FinishedFragment> = Vec::with_capacity(total);
+    for done in claimed {
+        finished.extend(done);
+    }
+    finished.sort_unstable_by_key(|(index, _)| *index);
+    // Reassemble per file. Fragment errors propagate with the first file
+    // order's error (the per-file route's slab order propagated the same
+    // way); the slice ends behind the last fragment exactly.
+    let mut it = finished.into_iter();
+    let mut streams = Vec::with_capacity(files.len());
+    for (file, &count) in files.iter().zip(&file_fragment_counts) {
+        let mut stream = Vec::with_capacity(file.len() / 2 + 16);
+        for _ in 0..count {
+            let (_, fragment) = it.next().expect("every fragment index was claimed");
+            let fragment = fragment?;
+            // Each fragment ends in its own 0x00 marker; the splice drops
+            // it and the caller appends the one 0x00.
+            stream.extend_from_slice(&fragment[..fragment.len() - 1]);
+        }
+        stream.push(0x00);
+        streams.push(stream);
+    }
+    Ok(streams)
 }
 
 #[cfg(test)]

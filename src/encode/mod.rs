@@ -74,6 +74,53 @@ pub fn encode_7z(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, Vec<u8>
     Ok((vec![props_byte], stream))
 }
 
+/// Encode a whole batch of files through one fragment-granular work queue —
+/// the cross-file shape the CLI's add fan-out rides (census v15's residue).
+///
+/// Returns one `(props_bytes, stream)` pair per input, in input order,
+/// byte-identical to what [`encode_7z`] produces for the same file under
+/// the same environment: the knob rules hold ([`PAR_ENV_THREADS`] engages
+/// the parallel framing, [`PAR_ENV_CHUNK`] resizes the fragments), each
+/// file's fragment boundaries are the single-file route's own, and every
+/// fragment still encodes through the same self-contained per-chunk path
+/// with the same splice semantics. Only the scheduling moves — with the
+/// knob engaged the workers pull fragment jobs across the WHOLE file set
+/// off one queue ([`par::encode_batch_parallel`]) instead of every file
+/// owning its own chunk-worker group, so the knob's thread count is the
+/// queue's worker count and files' fragments interleave at the tail. With
+/// the knob off, each file rides the legacy single-stream shape (one
+/// full-input fragment) sequentially — byte-identical to [`encode_7z`]
+/// there, the queue degenerate.
+///
+/// A failed batch fails as a whole: one fragment's error fails the call
+/// (the caller re-encodes or reports; the per-chunk path's own fallbacks
+/// make this unreachable for supported inputs).
+///
+/// # Errors
+/// The same errors [`encode_7z`] propagates, resolved once per call.
+pub fn encode_7z_with_fragment_queue(
+    files: &[&[u8]],
+    dict_size: u32,
+) -> XzippyResult<Vec<(Vec<u8>, Vec<u8>)>> {
+    let (props_byte, effective_dict) = resolve_7z_props(dict_size)?;
+    let streams = match par::config_from_env() {
+        Some(par_config) => par::encode_batch_parallel(
+            files,
+            effective_dict,
+            par_config.threads,
+            par::chunk_size_for(dict_size),
+        )?,
+        None => files
+            .iter()
+            .map(|file| encode_fragment(file, effective_dict))
+            .collect::<XzippyResult<Vec<_>>>()?,
+    };
+    Ok(streams
+        .into_iter()
+        .map(|stream| (vec![props_byte], stream))
+        .collect())
+}
+
 /// Resolve the 7z-facing props pair: the properties byte (the dictionary
 /// size encoding) and the effective dictionary it declares, which is what
 /// the match finder may reach with and the decoder builds from the blob.
