@@ -136,6 +136,9 @@ pub(crate) fn resolve_7z_props(dict_size: u32) -> XzippyResult<(u8, u32)> {
 /// encoder invocation == one self-contained LZMA2 stream shape (a
 /// dict-reset head, the props byte when present, and the `0x00` end marker).
 fn encode_fragment(input: &[u8], effective_dict: u32) -> XzippyResult<Vec<u8>> {
+    if let Some(backend) = backend_from_env() {
+        return fragment_with_backend(input, effective_dict, backend);
+    }
     #[cfg(feature = "native-lzma2-encode")]
     {
         match lzma2::encode_lzma2_stream_persistent(input, CHUNK_PROPS_BYTE, effective_dict) {
@@ -146,6 +149,62 @@ fn encode_fragment(input: &[u8], effective_dict: u32) -> XzippyResult<Vec<u8>> {
     #[cfg(not(feature = "native-lzma2-encode"))]
     {
         encode_7z_fallback(input, effective_dict)
+    }
+}
+
+/// The measurement knob naming the per-fragment backend at run time:
+/// `wrapper`, `greedy`, `greedy:<nice_len>:<depth>`, or `priced`. Unset (or
+/// unparseable) leaves the build's default route — byte-identical to the
+/// knob-free behaviour. It composes with `XZIPPY_PAR_THREADS`: every
+/// fragment of the parallel framing encodes through the named backend.
+pub const ENC_ENV_BACKEND: &str = "XZIPPY_ENC_BACKEND";
+
+/// Parse an [`ENC_ENV_BACKEND`] value.
+pub fn parse_backend(value: &str) -> Option<EncodeBackend> {
+    Some(match value.trim() {
+        "wrapper" => EncodeBackend::Wrapper,
+        "greedy" => EncodeBackend::NativeGreedy,
+        "priced" => EncodeBackend::NativePriced,
+        other => {
+            let mut it = other.strip_prefix("greedy:")?.split(':');
+            let nice_len = it.next()?.parse().ok().filter(|&n: &usize| n >= 2)?;
+            let depth = it.next()?.parse().ok()?;
+            if it.next().is_some() {
+                return None;
+            }
+            EncodeBackend::NativeGreedyAt { nice_len, depth }
+        }
+    })
+}
+
+fn backend_from_env() -> Option<EncodeBackend> {
+    std::env::var(ENC_ENV_BACKEND)
+        .ok()
+        .and_then(|v| parse_backend(&v))
+}
+
+/// One fragment through one named backend; native backends fall back to the
+/// wrapper when lazippy's encoder rejects the regime.
+fn fragment_with_backend(
+    input: &[u8],
+    effective_dict: u32,
+    backend: EncodeBackend,
+) -> XzippyResult<Vec<u8>> {
+    let parse = match backend {
+        EncodeBackend::Wrapper => return encode_7z_fallback(input, effective_dict),
+        EncodeBackend::NativeGreedy => lzma2::NativeParse::Greedy {
+            nice_len: lazippy::enc::NICE_LEN,
+            depth: lazippy::enc::CHAIN_DEPTH,
+        },
+        EncodeBackend::NativeGreedyAt { nice_len, depth } => {
+            lzma2::NativeParse::Greedy { nice_len, depth }
+        }
+        EncodeBackend::NativePriced => lzma2::NativeParse::Priced,
+    };
+    match lzma2::encode_lzma2_stream_persistent_with(input, CHUNK_PROPS_BYTE, effective_dict, parse)
+    {
+        Ok(stream) => Ok(stream),
+        Err(_) => encode_7z_fallback(input, effective_dict),
     }
 }
 
@@ -163,10 +222,49 @@ pub fn encode_7z_native(input: &[u8], dict_size: u32) -> XzippyResult<(Vec<u8>, 
     Ok((vec![props_byte], stream))
 }
 
+/// An explicit encode backend, for A/B measurement and callers that pin one.
+///
+/// [`encode_7z`] picks the production backend itself; this names every
+/// backend the crate carries so receipts (`src/bin/enc_wall.rs`,
+/// `study/native-greedy-encode.md`) can drive each one over the same input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodeBackend {
+    /// The Phase-1 `lzma-rust2` `Lzma2Writer` (preset 6 at the given dict).
+    Wrapper,
+    /// The native persistent orchestration on lazippy's greedy parse at
+    /// lazippy's `NICE_LEN`/`CHAIN_DEPTH`.
+    NativeGreedy,
+    /// The native persistent orchestration on lazippy's greedy parse at an
+    /// explicit `nice_len` / chain `depth`.
+    NativeGreedyAt {
+        /// Stop searching once a match is this long.
+        nice_len: usize,
+        /// Hash-chain walk depth per position.
+        depth: usize,
+    },
+    /// The native persistent orchestration on lazippy's priced parse.
+    NativePriced,
+}
+
+/// [`encode_7z`] through one named backend, single-threaded (the
+/// `XZIPPY_PAR_THREADS` knob is ignored). Native backends fall back to the
+/// wrapper on error, exactly as the production route does.
+///
+/// # Errors
+/// As [`encode_7z`].
+pub fn encode_7z_with_backend(
+    input: &[u8],
+    dict_size: u32,
+    backend: EncodeBackend,
+) -> XzippyResult<(Vec<u8>, Vec<u8>)> {
+    let (props_byte, effective_dict) = resolve_7z_props(dict_size)?;
+    let stream = fragment_with_backend(input, effective_dict, backend)?;
+    Ok((vec![props_byte], stream))
+}
+
 /// The LZMA properties byte carried in every native chunk header: the 7zz
 /// defaults, `lc=3/lp=0/pb=2` (preset 6), matching the Phase-1 wrapper's
 /// `LzmaOptions::default`.
-#[cfg(feature = "native-lzma2-encode")]
 const CHUNK_PROPS_BYTE: u8 = 93;
 
 /// The Phase-1 `lzma-rust2` wrapper, kept as the unsupported-input fallback.
