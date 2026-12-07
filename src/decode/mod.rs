@@ -13,15 +13,16 @@
 //! both format-level bugs in a crate this one does not own. The chunk loop
 //! below matches the reference decoder (`LZMA2Dec.c`) semantics exactly.
 
-use lazippy::decode::dict::Dict;
 use lazippy::error::LazippyError;
 use lazippy::range_coder::decoder::RangeDecoder;
 
 use crate::error::{XzippyError, XzippyResult};
 
 mod engine;
+pub(crate) mod window;
 
 use engine::Engine;
+use window::Window;
 
 /// Map a [`LazippyError`] onto xzippy's own error type.
 ///
@@ -79,7 +80,32 @@ pub fn decode_7z(
     // Validate the props byte first so out-of-range codes keep their
     // dedicated [`XzippyError::InvalidProperties`] shape.
     props_byte_to_dict_size(props_bytes[0])?;
-    decode_chunk_stream::<true>(input, props_bytes[0], uncompressed_size)
+    decode_with::<true, true>(input, props_bytes[0], uncompressed_size)
+}
+
+/// [`decode_7z`] through lazippy's ring [`lazippy::decode::dict::Dict`]
+/// (every byte written to the ring, then flushed to the output) instead of
+/// the output-backed window. Output and errors are identical by contract
+/// (`src/tests/window_shapes.rs`); this exists as the differential tests'
+/// reference and the A/B arm of the `dec_wall` instrument
+/// (study/decode-output-window.md). Not a production path.
+///
+/// # Errors
+/// Exactly those of [`decode_7z`].
+#[doc(hidden)]
+pub fn decode_7z_ring_window(
+    input: &[u8],
+    props_bytes: &[u8],
+    uncompressed_size: u64,
+) -> XzippyResult<Vec<u8>> {
+    if props_bytes.len() != 1 {
+        return Err(XzippyError::Backend(format!(
+            "LZMA2 expects exactly 1 props byte, got {}",
+            props_bytes.len()
+        )));
+    }
+    props_byte_to_dict_size(props_bytes[0])?;
+    decode_with::<true, false>(input, props_bytes[0], uncompressed_size)
 }
 
 /// [`decode_7z`] through the pre-adoption tree walks (one
@@ -103,7 +129,33 @@ pub fn decode_7z_single_bit_chain(
         )));
     }
     props_byte_to_dict_size(props_bytes[0])?;
-    decode_chunk_stream::<false>(input, props_bytes[0], uncompressed_size)
+    decode_with::<false, true>(input, props_bytes[0], uncompressed_size)
+}
+
+/// Allocate the output and pick the window shape: `FLAT` decodes straight
+/// into the output (the dictionary's backing store is the decode
+/// destination — every entry point here returns the whole output, so no
+/// caller needs the window past the decode); `!FLAT` keeps lazippy's ring.
+fn decode_with<const FAN: bool, const FLAT: bool>(
+    input: &[u8],
+    props_byte: u8,
+    uncompressed_size: u64,
+) -> XzippyResult<Vec<u8>> {
+    let out_len = usize::try_from(uncompressed_size)
+        .map_err(|_| XzippyError::backend("LZMA2 uncompressed size does not fit this platform"))?;
+    let dict_len = props_byte_to_dict_size(props_byte).unwrap_or(0) as usize;
+    // The flat window reserves the symbol room past the declared size up
+    // front, so the last symbols never reallocate the whole output.
+    let room = if FLAT { window::SYMBOL_ROOM } else { 0 };
+    let mut out = Vec::with_capacity(out_len.min(1 << 28) + room);
+    if FLAT {
+        let mut w = window::FlatWindow::new(&mut out, dict_len);
+        decode_chunk_stream::<FAN, _>(input, out_len, &mut w)?;
+    } else {
+        let mut w = window::RingWindow::new(&mut out, dict_len);
+        decode_chunk_stream::<FAN, _>(input, out_len, &mut w)?;
+    }
+    Ok(out)
 }
 
 /// Walk the LZMA2 control-chunk stream and accumulate exactly
@@ -120,16 +172,11 @@ pub fn decode_7z_single_bit_chain(
 /// | `0xA0-0xBF`   | LZMA           | reset state                            |
 /// | `0xC0-0xDF`   | LZMA           | reset state + props                    |
 /// | `0xE0-0xFF`   | LZMA           | reset everything (dict + state + props)|
-fn decode_chunk_stream<const FAN: bool>(
+fn decode_chunk_stream<const FAN: bool, W: Window>(
     input: &[u8],
-    props_byte: u8,
-    uncompressed_size: u64,
-) -> XzippyResult<Vec<u8>> {
-    let out_len = usize::try_from(uncompressed_size)
-        .map_err(|_| XzippyError::backend("LZMA2 uncompressed size does not fit this platform"))?;
-    let dict_len = props_byte_to_dict_size(props_byte).unwrap_or(0) as usize;
-    let mut out = Vec::with_capacity(out_len.min(1 << 28));
-    let mut dict = Dict::new(dict_len);
+    out_len: usize,
+    w: &mut W,
+) -> XzippyResult<()> {
     let mut engine: Option<Engine> = None;
     let mut pos = 0usize;
     let mut need_props = true;
@@ -141,7 +188,7 @@ fn decode_chunk_stream<const FAN: bool>(
     // before each chunk decodes.
     let mut window_pos = 0usize;
 
-    while out.len() < out_len {
+    while w.out_len() < out_len {
         if pos >= input.len() {
             return Err(XzippyError::Truncated);
         }
@@ -158,7 +205,7 @@ fn decode_chunk_stream<const FAN: bool>(
             // and pos-state positions, which count window bytes) rewinds.
             need_props = true;
             need_dict_reset = false;
-            dict = Dict::new(dict_len);
+            w.reset_dict();
             window_pos = 0;
         } else if need_dict_reset {
             return Err(XzippyError::backend(
@@ -202,9 +249,9 @@ fn decode_chunk_stream<const FAN: bool>(
             let chunk = &input[pos..pos + packed];
             pos += packed;
             let mut rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
-            let target = out.len() + unpacked;
+            let target = w.out_len() + unpacked;
             engine.set_window_pos(window_pos);
-            engine.decode_chunk::<FAN>(&mut rc, &mut dict, &mut out, target)?;
+            engine.decode_chunk::<FAN, W>(&mut rc, w, target)?;
             window_pos += unpacked;
             // Faithful to the reference read loop's `is_finished` check: after
             // the chunk the range coder must have consumed the chunk's packed
@@ -231,7 +278,7 @@ fn decode_chunk_stream<const FAN: bool>(
             if pos + size > input.len() {
                 return Err(XzippyError::Truncated);
             }
-            dict.copy_slice(&input[pos..pos + size], &mut out);
+            w.copy_slice(&input[pos..pos + size]);
             pos += size;
             // Uncompressed bytes are written to the dictionary and count for
             // the pos-state/literal contexts like any decoded byte
@@ -248,7 +295,7 @@ fn decode_chunk_stream<const FAN: bool>(
         ));
     }
 
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

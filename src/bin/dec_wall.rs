@@ -1,5 +1,6 @@
 //! Measurement-only: decode wall of raw LZMA2 streams through xzippy's public
-//! decode (`decode::decode_7z`). Receipt: study/decode-fanout-adoption.md.
+//! decode (`decode::decode_7z`). Receipts: study/decode-fanout-adoption.md,
+//! study/decode-output-window.md.
 //!
 //! Usage: dec_wall <reps> <raw_dir> <file.lzma2raw>...
 //!
@@ -9,10 +10,12 @@
 //! byte-identical to the original and to lzma-rust2's `Lzma2Reader`, and the
 //! CRC32 of the output is printed. The `chain` arm is the same decode through
 //! the pre-adoption per-bit walks (`decode_7z_single_bit_chain`, also asserted
-//! identical). Reps interleave the three decoders. One tab-separated row per
-//! stream:
+//! identical); the `ring` arm is the same decode through lazippy's ring
+//! `Dict` instead of the output-backed window (`decode_7z_ring_window`, also
+//! asserted identical). Reps interleave the four decoders. One tab-separated
+//! row per stream:
 //!
-//! `stream  out_bytes  crc32  xzippy_MiBps  chain_MiBps  rust2_MiBps  xzippy_ms`
+//! `stream  out_bytes  crc32  xzippy_MiBps  chain_MiBps  rust2_MiBps  xzippy_ms  ring_MiBps`
 
 use std::io::Read;
 use std::time::Instant;
@@ -59,7 +62,9 @@ fn main() {
     }
     let reps: usize = args[1].parse().expect("reps");
     let raw_dir = std::path::PathBuf::from(&args[2]);
-    println!("stream\tout_bytes\tcrc32\txzippy_MiBps\tchain_MiBps\trust2_MiBps\txzippy_ms");
+    println!(
+        "stream\tout_bytes\tcrc32\txzippy_MiBps\tchain_MiBps\trust2_MiBps\txzippy_ms\tring_MiBps"
+    );
     for path in &args[3..] {
         let stream = std::fs::read(path).expect("read stream");
         let name = std::path::Path::new(path)
@@ -78,8 +83,13 @@ fn main() {
             chain(&stream).unwrap() == original,
             "{name}: chain != original"
         );
+        let ring = |s: &[u8]| xzippy::decode::decode_7z_ring_window(s, &[DICT_CODE], n);
+        assert!(
+            ring(&stream).unwrap() == original,
+            "{name}: ring != original"
+        );
         let mib = n as f64 / (1024.0 * 1024.0);
-        let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut a, mut b, mut c, mut d) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for _ in 0..reps {
             let t = Instant::now();
             std::hint::black_box(xzippy::decode::decode_7z(&stream, &[DICT_CODE], n).unwrap());
@@ -90,15 +100,19 @@ fn main() {
             let t = Instant::now();
             std::hint::black_box(rust2(&stream));
             b.push(t.elapsed().as_secs_f64());
+            let t = Instant::now();
+            std::hint::black_box(ring(&stream).unwrap());
+            d.push(t.elapsed().as_secs_f64());
         }
-        let (ta, tb, tc) = (median(a), median(b), median(c));
+        let (ta, tb, tc, td) = (median(a), median(b), median(c), median(d));
         println!(
-            "{name}\t{n}\t{:08x}\t{:.1}\t{:.1}\t{:.1}\t{:.3}",
+            "{name}\t{n}\t{:08x}\t{:.1}\t{:.1}\t{:.1}\t{:.3}\t{:.1}",
             crc32(&ours),
             mib / ta,
             mib / tc,
             mib / tb,
-            ta * 1e3
+            ta * 1e3,
+            mib / td
         );
     }
 }
