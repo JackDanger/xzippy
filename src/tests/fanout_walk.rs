@@ -1,0 +1,152 @@
+//! Engine-level differential gate for the fan-out adoption
+//! (study/decode-fanout-adoption.md): `decode_7z` (lazippy fan-out walks)
+//! against `decode_7z_single_bit_chain` (the pre-adoption per-bit walks) over
+//! thousands of random LZMA2 streams — random lc/lp/pb, chunk sizes, payload
+//! shapes (literal-heavy, match-heavy, incompressible passthrough) — plus
+//! corrupted and truncated variants, where both arms must return the same
+//! bytes or the same error.
+
+use crate::decode::{decode_7z, decode_7z_single_bit_chain};
+use crate::encode::dict_size_to_props_byte;
+use crate::encode::lzma2::{encode_lzma2_stream, DEFAULT_DICT_SIZE};
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// A payload mixing the regimes the walks see: literal runs over a small
+/// alphabet, long/short repeats (match + rep paths, all length trees), far
+/// copies (high distance slots, align bits), and raw random spans.
+fn payload(rng: &mut Rng) -> Vec<u8> {
+    let target = match rng.below(8) {
+        0 => rng.below(64) as usize,
+        1..=5 => rng.below(4096) as usize,
+        _ => rng.below(48 * 1024) as usize,
+    };
+    let mut v: Vec<u8> = Vec::with_capacity(target);
+    while v.len() < target {
+        match rng.below(5) {
+            0 => {
+                let alpha = 2 + rng.below(30) as u8;
+                for _ in 0..rng.below(200) {
+                    v.push(b'a' + (rng.next() as u8 % alpha));
+                }
+            }
+            1 | 2 if !v.is_empty() => {
+                let near = rng.below(2) == 0;
+                let span = v.len().min(if near { 16 } else { 40_000 }) as u64;
+                let dist = 1 + rng.below(span) as usize;
+                let long = rng.below(4) == 0;
+                let len = 2 + rng.below(if long { 300 } else { 20 }) as usize;
+                for _ in 0..len {
+                    let b = v[v.len() - dist];
+                    v.push(b);
+                }
+            }
+            3 => {
+                for _ in 0..rng.below(300) {
+                    v.push(rng.next() as u8);
+                }
+            }
+            _ => {
+                let b = rng.next() as u8;
+                for _ in 0..rng.below(100) {
+                    v.push(b);
+                }
+            }
+        }
+    }
+    v.truncate(target);
+    v
+}
+
+fn random_props(rng: &mut Rng) -> u8 {
+    let lc = rng.below(5) as u32;
+    let lp = rng.below((4 - lc + 1) as u64) as u32;
+    let pb = rng.below(5) as u32;
+    ((pb * 5 + lp) * 9 + lc) as u8
+}
+
+fn both(stream: &[u8], props: &[u8], n: u64) -> (String, String) {
+    let show = |r: crate::error::XzippyResult<Vec<u8>>| match r {
+        Ok(v) => format!("ok:{}:{:016x}", v.len(), fnv(&v)),
+        Err(e) => format!("err:{e}"),
+    };
+    (
+        show(decode_7z(stream, props, n)),
+        show(decode_7z_single_bit_chain(stream, props, n)),
+    )
+}
+
+fn fnv(v: &[u8]) -> u64 {
+    v.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+#[test]
+fn fanout_decode_matches_single_bit_chain_on_random_streams() {
+    let cases: usize = std::env::var("XZIPPY_DIFF_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
+    let props = [dict_size_to_props_byte(DEFAULT_DICT_SIZE)];
+    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    let (mut ok_corrupt, mut err_corrupt) = (0usize, 0usize);
+    for case in 0..cases {
+        let input = payload(&mut rng);
+        let chunk = match rng.below(3) {
+            0 => None,
+            1 => Some(1 + rng.below(512) as usize),
+            _ => Some(1 + rng.below(16 * 1024) as usize),
+        };
+        let pbyte = random_props(&mut rng);
+        let stream = encode_lzma2_stream(&input, pbyte, chunk).expect("encode");
+        let n = input.len() as u64;
+
+        let fan = decode_7z(&stream, &props, n).unwrap_or_else(|e| panic!("case {case}: {e}"));
+        let chain = decode_7z_single_bit_chain(&stream, &props, n)
+            .unwrap_or_else(|e| panic!("case {case}: chain {e}"));
+        assert!(
+            fan == input,
+            "case {case}: fan-out != input (props {pbyte}, chunk {chunk:?})"
+        );
+        assert!(chain == input, "case {case}: chain != input");
+
+        // Corrupted variants: the two arms must agree byte for byte or on
+        // the exact error.
+        if !stream.is_empty() {
+            for _ in 0..2 {
+                let mut bad = stream.clone();
+                for _ in 0..1 + rng.below(3) {
+                    let i = rng.below(bad.len() as u64) as usize;
+                    bad[i] ^= 1 << rng.below(8);
+                }
+                let (a, b) = both(&bad, &props, n);
+                assert_eq!(a, b, "case {case}: corrupted stream diverges");
+                if a.starts_with("ok") {
+                    ok_corrupt += 1;
+                } else {
+                    err_corrupt += 1;
+                }
+            }
+            let cut = rng.below(stream.len() as u64) as usize;
+            let (a, b) = both(&stream[..cut], &props, n);
+            assert_eq!(a, b, "case {case}: truncated stream diverges");
+        }
+    }
+    // The corruption arm must exercise both exits.
+    assert!(
+        ok_corrupt > 0 && err_corrupt > 0,
+        "{ok_corrupt} ok / {err_corrupt} err"
+    );
+}

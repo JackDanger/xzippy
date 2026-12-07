@@ -17,7 +17,8 @@ encode wall — retained until the priced-tier wall cost comes down).
 | oracle (round-trip vs 7zz) | ✅ (via 7zippy layer5_cross) |
 | streaming | ⬜ |
 | multi-chunk decode support | ✅ (state/dict resets + uncompressed-chunk passthrough) |
-| decode bench | ✅ (2 MiB mixed: native 104.25 MiB/s vs wrapper 101.76 MiB/s) |
+| decode bench | ✅ (2 MiB mixed: native 147.63 MiB/s vs lzma-rust2 125.35 MiB/s, this box, post fan-out) |
+| decode fan-out walks (lazippy public API) | ✅ (raw LZMA2 1.120× geomean vs pre-adoption, `7zippy t` lzma2 1.127×: 1.42× → 1.26× of 7zz; `study/decode-fanout-adoption.md`) |
 | encode bench | ✅ |
 | chunk-parallel encode (prototype, `perf/par-encode`) | ✅ prototype (`XZIPPY_PAR_THREADS`/`XZIPPY_PAR_CHUNK` knobs; census bundle 4-CPU wall +24% vs our own route at +0.21% bundle ratio, `NOTES.md`) |
 | fragmented work queue (`perf/frag-queue`) | ✅ (`encode_7z_with_fragment_queue`: one queue over the whole call's file set, knob threads = queue workers; census-bundle A/B vs the #58-era coordinator: 4-CPU wall +57–59%, 2-CPU +33%, knob=1 within ±5%, archives byte-identical; `NOTES.md`) |
@@ -52,6 +53,9 @@ knob=1 within ±5%, archives byte-identical per run.
 **Decode:** xzippy-owned LZMA2 chunk orchestration in `src/decode/` — control-byte walk
 (big-endian unpacked/compressed size fields), uncompressed-chunk passthrough, and
 dict/state reset semantics — driving lazippy's public `RangeDecoder` and `Dict` through
-the chunk-local LZMA engine in `src/decode/engine.rs`.
+the chunk-local LZMA engine in `src/decode/engine.rs`. Its tree walks are lazippy's
+public child fan-out walks (`decode_literal_fanout` & co.) over padded tables, on a
+frame-local coder; the pre-adoption per-bit walks stay as the doc-hidden
+`decode_7z_single_bit_chain` (differential reference + A/B only).
 
 Symbols: ⬜ not started, 🟡 in progress, ✅ done, ❌ blocked.
