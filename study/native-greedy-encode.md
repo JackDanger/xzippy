@@ -1,5 +1,207 @@
 # Native greedy encode vs the lzma-rust2 wrapper vs 7zz: backend-split receipt
 
+## Re-census 2026-12-07: lazippy main @ `1688a75` (lazippy#20)
+
+lazippy#20 made three changes. The 4-byte hash head now scales with the dict
+instead of holding 2^11 slots. The production greedy gained lazy one-step
+rules, with CHAIN_DEPTH going from 96 to 48. The priced tier now carries a
+BT4-class tree finder, default depth 32. This receipt re-runs the census
+below with the same recipe (30 members, 1m dict, median of 3, t=1 and t=4)
+against that lazippy. The engines are `wrapper`, `greedy` (lazippy's new
+defaults, 96/48 lazy), and `priced:0`. `priced:0` is a new knob form that
+runs the priced tier at lazippy's own default depth. Plain `priced` keeps the
+feature route's pinned 512. The rule this receipt set: **flip the production
+default when a native row is at or under 7zz on both wall and bytes in the
+TOTAL row.**
+
+**Decision: not flipped. The wrapper stays the production default, and its
+bytes are unchanged.** No native TOTAL row passes on both axes. Per member,
+**0 of 30** members have a native row under 7zz on both.
+
+| engine | t=1 wall × 7zz | t=1 bytes × 7zz | t=4 wall × 7zz `-mmt=4` | t=4 bytes × 7zz |
+|---|---|---|---|---|
+| wrapper (production) | 1.40 | 0.987 | 1.74 | 0.987 |
+| native greedy, lazy 96/48 | **0.50** | 1.082 | **0.68** | 1.079 |
+| native priced:0 (BT4, depth 32) | 1.61 | **0.983** | 1.99 | **0.983** |
+| 7zz 23.01 (reference) | 1.00 (127.4 s) | 1.00 (133.3 MB) | 1.00 (34.6 s) | 1.00 |
+
+Against the 2026-12-06 receipt below:
+
+- **Greedy** went from 0.90× wall / 1.166× bytes to 0.50× / 1.082×. Its size
+  gap halved.
+- **Priced** went from 25–50× wall on 8 MiB samples to 1.61× on the census,
+  at 0.983× bytes. That matches lazippy's own 1.72× / 0.983× on silesia.
+- The wall ratios come from the same session. This box ran about 15% slower
+  in absolute terms today: 7zz took 127.4 s here vs 111.4 s yesterday. The
+  wrapper's bytes are identical to yesterday's member by member.
+
+The residual, per member:
+
+- **Greedy misses on size.** It is 1.7–25% larger everywhere except the
+  incompressible media files (≈1.00). The worst members are data.sqlite
+  1.252, reymont 1.212, data.csv 1.186 and aozora 1.177.
+- **Priced:0 misses on wall.** It is 1.25–1.66× on most members and 2–3.7×
+  on the highly redundant text and log members (access.log 3.65, nci 3.30,
+  data.json 2.87, xml 2.03, data.csv 1.91). Those are also where it beats
+  7zz on bytes the most (0.81–0.92).
+- **The closest point** is priced:0 on photo.jpg / movie.mp4 / sao: 1.25–1.27×
+  wall at 1.000 bytes. To flip, the priced tier needs about 1.6× more speed
+  across the board. Alternatively, the greedy tier needs about 8% fewer bytes
+  at its current 2× headroom on wall.
+
+| member | greedy size × 7zz (wall ×) | priced:0 wall × 7zz (size ×) | either native under 7zz on both? |
+|---|---|---|---|
+| silesia/dickens | **1.147** (0.55) | **1.30** (0.998) | no |
+| silesia/mozilla | **1.067** (0.46) | **1.50** (0.995) | no |
+| silesia/mr | **1.079** (0.52) | **1.46** (1.001) | no |
+| silesia/nci | **1.017** (0.30) | **3.30** (0.829) | no |
+| silesia/ooffice | **1.063** (0.60) | **1.30** (1.000) | no |
+| silesia/osdb | **1.083** (0.50) | **1.48** (0.989) | no |
+| silesia/reymont | **1.212** (0.34) | **1.36** (0.987) | no |
+| silesia/samba | **1.067** (0.45) | **1.66** (0.979) | no |
+| silesia/sao | **1.089** (0.86) | **1.27** (1.001) | no |
+| silesia/webster | **1.101** (0.49) | **1.56** (0.972) | no |
+| silesia/x-ray | **1.087** (0.80) | **1.33** (1.002) | no |
+| silesia/xml | **1.058** (0.30) | **2.03** (0.915) | no |
+| squishy/access.log | **1.020** (0.39) | **3.65** (0.830) | no |
+| squishy/aozora.txt | **1.177** (0.44) | **1.29** (0.998) | no |
+| squishy/armexe.elf | **1.063** (0.53) | **1.53** (0.999) | no |
+| squishy/data.csv | **1.186** (0.25) | **1.91** (0.814) | no |
+| squishy/data.json | **1.062** (0.39) | **2.87** (0.880) | no |
+| squishy/data.parquet | **1.019** (0.89) | **1.33** (0.994) | no |
+| squishy/data.sqlite | **1.252** (0.52) | **1.46** (1.004) | no |
+| squishy/dickens | **1.147** (0.54) | **1.26** (0.996) | no |
+| squishy/ecoli.fastq | **1.144** (0.29) | **1.57** (0.992) | no |
+| squishy/engine.wasm | **1.076** (0.54) | **1.45** (1.001) | no |
+| squishy/markup.xml | **1.095** (0.47) | **1.59** (0.966) | no |
+| squishy/minjs.min.js | **1.086** (0.50) | **1.45** (0.993) | no |
+| squishy/monorepo.tar | **1.106** (0.38) | **1.70** (0.974) | no |
+| squishy/movie.mp4 | **1.001** (1.15) | **1.27** (1.000) | no |
+| squishy/photo.jpg | **1.002** (1.13) | **1.25** (1.000) | no |
+| squishy/symbols.dwarf | **1.077** (0.34) | **1.48** (0.996) | no |
+| squishy/tool.bin | **1.077** (0.47) | **1.51** (0.991) | no |
+| squishy/winexe.exe | **1.109** (0.54) | **1.54** (1.034) | no |
+
+### Bug found by the re-census, fixed here: passthrough flip inside the finish tail
+
+At t=1, `priced:0` on `squishy/tool.bin` wrote an archive that both `7zz t`
+and `7zippy t` rejected. The error was `distance 199320511 exceeds available
+window`. I bisected it down to an 8,386,844-byte slice of tool.bin.
+
+**This was an xzippy bug, not a lazippy one.** lazippy's one-shot and chunked
+pushes round-trip at depths 0, 32 and 512. The bug was in
+`encode_lzma2_stream_persistent_with`:
+
+- `finish_stream` can return **two** regions at once: a budget cut inside the
+  held-back tail, then the final flush. lazippy#20's full-precision priced
+  hold-back made that reachable.
+- When the first of those regions is incompressible, it goes out as `0x02`
+  passthrough. But the second region had already been coded on the
+  probability state the flip discards.
+- The orchestration labelled that second region `0xA0` (state reset), so the
+  decoder diverged at its first byte.
+- Mid-stream flips were never affected, because `advance_uncompressed` runs
+  before the next push.
+
+**Fix:** after a tail flip, the remaining tail regions also go out as
+passthrough. The bytes stay exact and the cost is one raw tail. The
+regression test is `tests::backends::tail_flip_round_trips_on_every_native_tier`
+(synthetic random + suffix tails × priced:0 / priced / greedy). It **fails
+without the fix and passes with it**. The default wrapper route never went
+through this code. The tool.bin `priced:0` rows in the committed JSONL are
+the re-run on the fixed build (marked `"note"`): 1.51× / 0.991× at t=1, both
+decoders ok.
+
+### Walls, t=1 (1m, median of 3), lazippy `1688a75`
+
+| member | t | 7zz wall s | 7zz bytes | wrapper wall× / size× | greedy wall× / size× | priced:0 wall× / size× | decode (7zz t / ours t) |
+|---|---|---|---|---|---|---|---|
+| silesia/dickens | 1 | 4.28 | 2973440 | 1.14 / 0.999 | 0.55 / 1.147 | 1.30 / 0.998 | all ok |
+| silesia/mozilla | 1 | 11.78 | 13998323 | 1.32 / 0.997 | 0.46 / 1.067 | 1.50 / 0.995 | all ok |
+| silesia/mr | 1 | 2.30 | 2776648 | 1.23 / 1.000 | 0.52 / 1.079 | 1.46 / 1.001 | all ok |
+| silesia/nci | 1 | 3.86 | 2153190 | 2.37 / 0.883 | 0.30 / 1.017 | 3.30 / 0.829 | all ok |
+| silesia/ooffice | 1 | 1.87 | 2463005 | 1.17 / 1.000 | 0.60 / 1.063 | 1.30 / 1.000 | all ok |
+| silesia/osdb | 1 | 2.61 | 2940039 | 1.31 / 0.991 | 0.50 / 1.083 | 1.48 / 0.989 | all ok |
+| silesia/reymont | 1 | 2.45 | 1392667 | 1.23 / 0.989 | 0.34 / 1.212 | 1.36 / 0.987 | all ok |
+| silesia/samba | 1 | 3.70 | 4112069 | 1.50 / 0.984 | 0.45 / 1.067 | 1.66 / 0.979 | all ok |
+| silesia/sao | 1 | 2.40 | 4438258 | 1.15 / 1.000 | 0.86 / 1.089 | 1.27 / 1.001 | all ok |
+| silesia/webster | 1 | 12.24 | 9592266 | 1.39 / 0.976 | 0.49 / 1.101 | 1.56 / 0.972 | all ok |
+| silesia/x-ray | 1 | 2.65 | 4493718 | 1.14 / 1.001 | 0.80 / 1.087 | 1.33 / 1.002 | all ok |
+| silesia/xml | 1 | 0.62 | 484327 | 1.87 / 0.937 | 0.30 / 1.058 | 2.03 / 0.915 | all ok |
+| squishy/access.log | 1 | 2.49 | 2035281 | 2.73 / 0.873 | 0.39 / 1.020 | 3.65 / 0.830 | all ok |
+| squishy/aozora.txt | 1 | 4.62 | 2953550 | 1.16 / 0.998 | 0.44 / 1.177 | 1.29 / 0.998 | all ok |
+| squishy/armexe.elf | 1 | 0.25 | 438246 | 1.29 / 0.998 | 0.53 / 1.063 | 1.53 / 0.999 | all ok |
+| squishy/data.csv | 1 | 5.58 | 2510151 | 1.83 / 0.813 | 0.25 / 1.186 | 1.91 / 0.814 | all ok |
+| squishy/data.json | 1 | 1.77 | 1192251 | 2.12 / 0.937 | 0.39 / 1.062 | 2.87 / 0.880 | all ok |
+| squishy/data.parquet | 1 | 4.68 | 11450687 | 1.17 / 0.994 | 0.89 / 1.019 | 1.33 / 0.994 | all ok |
+| squishy/data.sqlite | 1 | 10.44 | 6673226 | 1.34 / 1.017 | 0.52 / 1.252 | 1.46 / 1.004 | all ok |
+| squishy/dickens | 1 | 5.16 | 3511333 | 1.14 / 0.997 | 0.54 / 1.147 | 1.26 / 0.996 | all ok |
+| squishy/ecoli.fastq | 1 | 6.64 | 3775829 | 1.35 / 0.995 | 0.29 / 1.144 | 1.57 / 0.992 | all ok |
+| squishy/engine.wasm | 1 | 0.20 | 341793 | 1.21 / 1.001 | 0.54 / 1.076 | 1.45 / 1.001 | all ok |
+| squishy/markup.xml | 1 | 2.25 | 1763074 | 1.32 / 0.974 | 0.47 / 1.095 | 1.59 / 0.966 | all ok |
+| squishy/minjs.min.js | 1 | 0.84 | 860753 | 1.29 / 0.994 | 0.50 / 1.086 | 1.45 / 0.993 | all ok |
+| squishy/monorepo.tar | 1 | 10.06 | 7523402 | 1.52 / 0.978 | 0.38 / 1.106 | 1.70 / 0.974 | all ok |
+| squishy/movie.mp4 | 1 | 3.56 | 12880338 | 1.12 / 1.000 | 1.15 / 1.001 | 1.27 / 1.000 | all ok |
+| squishy/photo.jpg | 1 | 1.87 | 6472275 | 1.10 / 1.000 | 1.13 / 1.002 | 1.25 / 1.000 | all ok |
+| squishy/symbols.dwarf | 1 | 0.25 | 285697 | 1.29 / 0.998 | 0.34 / 1.077 | 1.48 / 0.996 | all ok |
+| squishy/tool.bin | 1 | 15.13 | 15739626 | 1.30 / 0.993 | 0.47 / 1.077 | 1.51 / 0.991 | all ok |
+| squishy/winexe.exe | 1 | 0.86 | 1099154 | 1.34 / 1.037 | 0.54 / 1.109 | 1.54 / 1.034 | all ok |
+| **TOTAL** (complete members) | | 127.4 | 133324616 | **1.40 / 0.987** | **0.50 / 1.082** | **1.61 / 0.983** | 0 fail |
+
+### Walls, t=4 (`XZIPPY_PAR_THREADS=4` vs 7zz `-mmt=4`), lazippy `1688a75`
+
+| member | t | 7zz wall s | 7zz bytes | wrapper wall× / size× | greedy wall× / size× | priced:0 wall× / size× | decode (7zz t / ours t) |
+|---|---|---|---|---|---|---|---|
+| silesia/dickens | 4 | 1.39 | 3003336 | 1.45 / 0.999 | 0.77 / 1.140 | 1.58 / 0.998 | all ok |
+| silesia/mozilla | 4 | 2.33 | 14089775 | 1.64 / 0.997 | 0.64 / 1.065 | 1.91 / 0.996 | all ok |
+| silesia/mr | 4 | 0.60 | 2786752 | 2.07 / 1.000 | 0.89 / 1.077 | 2.35 / 1.002 | all ok |
+| silesia/nci | 4 | 1.56 | 2175764 | 1.57 / 0.884 | 0.21 / 1.017 | 2.21 / 0.832 | all ok |
+| silesia/ooffice | 4 | 0.56 | 2474689 | 2.69 / 1.000 | 1.55 / 1.061 | 3.07 / 1.000 | all ok |
+| silesia/osdb | 4 | 0.66 | 2965455 | 2.12 / 0.991 | 0.85 / 1.077 | 2.38 / 0.989 | all ok |
+| silesia/reymont | 4 | 0.96 | 1406384 | 1.95 / 0.990 | 0.56 / 1.205 | 2.19 / 0.988 | all ok |
+| silesia/samba | 4 | 1.02 | 4144718 | 1.99 / 0.984 | 0.54 / 1.064 | 2.26 / 0.979 | all ok |
+| silesia/sao | 4 | 0.50 | 4455688 | 3.06 / 1.000 | 2.30 / 1.086 | 3.45 / 1.000 | all ok |
+| silesia/webster | 4 | 3.62 | 9705755 | 1.41 / 0.977 | 0.51 / 1.097 | 1.54 / 0.973 | all ok |
+| silesia/x-ray | 4 | 0.43 | 4498448 | 3.35 / 1.001 | 2.60 / 1.087 | 3.97 / 1.002 | all ok |
+| silesia/xml | 4 | 0.33 | 486806 | 2.62 / 0.938 | 0.38 / 1.055 | 2.79 / 0.914 | all ok |
+| squishy/access.log | 4 | 0.97 | 2059879 | 2.23 / 0.875 | 0.33 / 1.019 | 2.94 / 0.836 | all ok |
+| squishy/aozora.txt | 4 | 1.56 | 2985765 | 1.19 / 0.998 | 0.49 / 1.171 | 1.34 / 0.998 | all ok |
+| squishy/armexe.elf | 4 | 0.15 | 438246 | 2.32 / 0.998 | 0.95 / 1.063 | 2.57 / 0.999 | all ok |
+| squishy/data.csv | 4 | 1.60 | 2508043 | 2.01 / 0.819 | 0.29 / 1.184 | 2.07 / 0.819 | all ok |
+| squishy/data.json | 4 | 0.60 | 1199672 | 1.85 / 0.937 | 0.34 / 1.060 | 2.49 / 0.883 | all ok |
+| squishy/data.parquet | 4 | 0.81 | 11520274 | 2.32 / 0.994 | 1.57 / 1.019 | 2.50 / 0.994 | all ok |
+| squishy/data.sqlite | 4 | 2.48 | 6750142 | 1.48 / 1.016 | 0.57 / 1.242 | 1.62 / 1.001 | all ok |
+| squishy/dickens | 4 | 1.95 | 3546698 | 1.02 / 0.998 | 0.50 / 1.141 | 1.12 / 0.998 | all ok |
+| squishy/ecoli.fastq | 4 | 2.04 | 3814850 | 1.37 / 0.993 | 0.31 / 1.132 | 1.59 / 0.992 | all ok |
+| squishy/engine.wasm | 4 | 0.10 | 341793 | 2.60 / 1.001 | 1.10 / 1.076 | 3.08 / 1.001 | all ok |
+| squishy/markup.xml | 4 | 0.70 | 1774422 | 2.21 / 0.974 | 0.83 / 1.091 | 2.67 / 0.966 | all ok |
+| squishy/minjs.min.js | 4 | 0.41 | 860753 | 2.69 / 0.994 | 0.93 / 1.086 | 3.05 / 0.993 | all ok |
+| squishy/monorepo.tar | 4 | 2.91 | 7642437 | 1.33 / 0.979 | 0.35 / 1.100 | 1.49 / 0.975 | all ok |
+| squishy/movie.mp4 | 4 | 0.43 | 12880599 | 2.99 / 1.000 | 3.10 / 1.001 | 3.40 / 1.000 | all ok |
+| squishy/photo.jpg | 4 | 0.23 | 6474968 | 5.68 / 1.000 | 5.79 / 1.001 | 6.32 / 1.000 | all ok |
+| squishy/symbols.dwarf | 4 | 0.13 | 285697 | 2.57 / 0.998 | 0.66 / 1.077 | 2.94 / 0.996 | all ok |
+| squishy/tool.bin | 4 | 3.26 | 15828683 | 1.57 / 0.993 | 0.56 / 1.075 | 1.82 / 0.991 | all ok |
+| squishy/winexe.exe | 4 | 0.35 | 1099154 | 3.37 / 1.037 | 1.24 / 1.109 | 3.85 / 1.034 | all ok |
+| **TOTAL** (complete members) | | 34.6 | 134205645 | **1.74 / 0.987** | **0.68 / 1.079** | **1.99 / 0.983** | 0 fail |
+
+### Gates
+
+- **7zz t:** every one of our archives passed (90 at t=1, 90 at t=4).
+- **7zippy t:** every one of our archives passed. As before, the one FAIL row
+  is our decoder on 7zz's BCJ-filtered `winexe.exe`, because this umbrella
+  build has no `bcj`.
+- `cargo test --release` passes with the feature off (77) and on (82).
+- `clippy -D warnings` is clean with and without the feature, and `fmt` is
+  clean.
+- The default route still produces the wrapper's bytes
+  (`wrapper_backend_is_the_default_route_bytes`, and wrapper rows identical to
+  12-06).
+- Rows: `study/receipts/recensus-lazippy1688a75-t{1,4}-1m.jsonl`.
+
+---
+
+## 2026-12-06 receipt (lazippy `3074b00`)
+
 **Question.** Can the LZMA2 encode route through lazippy's native encoder (its
 greedy hash-chain tier, the one that does not carry the priced tier's cost) and
 land at or under 7zz's encode wall at matched settings, so the `lzma-rust2`

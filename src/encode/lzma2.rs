@@ -89,7 +89,7 @@ pub const DEFAULT_DICT_SIZE: u32 = 8 << 20;
 /// depth 0 vs 512 differing ≤0.2% on census-real slices while 512 held
 /// wrapper parity and bench speed, so the route pins 512 instead of
 /// plumbing a parse-depth knob through the production signatures.
-const PRICED_PARSE_DEPTH: usize = 512;
+pub(crate) const PRICED_PARSE_DEPTH: usize = 512;
 
 /// Compress `input` into a raw LZMA2 chunk stream with one persistent LZMA
 /// state flowing across chunk boundaries — the production path.
@@ -136,7 +136,14 @@ pub(crate) fn encode_lzma2_stream_persistent(
     props_byte: u8,
     dict_size: u32,
 ) -> XzippyResult<Vec<u8>> {
-    encode_lzma2_stream_persistent_with(input, props_byte, dict_size, NativeParse::Priced)
+    encode_lzma2_stream_persistent_with(
+        input,
+        props_byte,
+        dict_size,
+        NativeParse::Priced {
+            depth: PRICED_PARSE_DEPTH,
+        },
+    )
 }
 
 /// Which `lazippy::enc` parse tier the persistent orchestration drives.
@@ -155,8 +162,13 @@ pub enum NativeParse {
         /// Hash-chain walk depth per position.
         depth: usize,
     },
-    /// The priced (optimal) parse tier at [`PRICED_PARSE_DEPTH`].
-    Priced,
+    /// The priced (optimal) parse tier at an explicit match-finder walk
+    /// `depth` (0 = lazippy's tier default; the feature route pins
+    /// [`PRICED_PARSE_DEPTH`]).
+    Priced {
+        /// Match-finder walk budget per position.
+        depth: usize,
+    },
 }
 
 /// The persistent orchestration with an explicit parse tier; see
@@ -177,13 +189,12 @@ pub(crate) fn encode_lzma2_stream_persistent_with(
 
     let (nice_len, depth) = match parse {
         NativeParse::Greedy { nice_len, depth } => (nice_len, depth),
-        NativeParse::Priced => (lazippy::enc::NICE_LEN, lazippy::enc::CHAIN_DEPTH),
+        NativeParse::Priced { .. } => (lazippy::enc::NICE_LEN, lazippy::enc::CHAIN_DEPTH),
     };
     let mut enc = StreamingLzmaEncoder::new(lc, lp, pb, dict_size.max(4096), nice_len, depth)
         .map_err(|e| XzippyError::Backend(e.to_string()))?;
-    if parse == NativeParse::Priced {
-        // PRICED_PARSE_DEPTH carries the depth's provenance.
-        enc = enc.with_optimal_parse(PRICED_PARSE_DEPTH);
+    if let NativeParse::Priced { depth } = parse {
+        enc = enc.with_optimal_parse(depth);
     }
     let mut enc = enc.with_region_budgets(UNPACKED_REGION_BUDGET, PACKED_REGION_BUDGET);
 
@@ -199,8 +210,10 @@ pub(crate) fn encode_lzma2_stream_persistent_with(
     // position every region's input span slices from.
     let mut stream_pos = 0usize;
 
-    let mut handle_region = |out: &mut Vec<u8>, region: SubStream| -> bool {
-        let flipped = if region.packed.len() + 2 < region.unpacked {
+    // `force_raw` re-emits a region as passthrough whatever its packed size:
+    // the finish tail uses it for regions coded after a tail flip (below).
+    let mut handle_region = |out: &mut Vec<u8>, region: SubStream, force_raw: bool| -> bool {
+        let flipped = if !force_raw && region.packed.len() + 2 < region.unpacked {
             // LZMA chunk; the control byte follows the reference writer's
             // grammar: props byte rides the first LZMA chunk (a dict reset
             // at stream start turns it into the full-reset head), a state
@@ -240,7 +253,7 @@ pub(crate) fn encode_lzma2_stream_persistent_with(
 
     for step in input.chunks(PUSH_STEP) {
         for region in enc.push_input(step) {
-            if handle_region(&mut out, region) {
+            if handle_region(&mut out, region, false) {
                 enc.advance_uncompressed();
             }
         }
@@ -248,12 +261,20 @@ pub(crate) fn encode_lzma2_stream_persistent_with(
     let (_props, tail) = enc
         .finish_stream()
         .map_err(|e| XzippyError::Backend(e.to_string()))?;
+    // The finish drive can return more than one region (a budget cut inside
+    // the held-back tail, then the final flush), and it codes them all
+    // before we see any — so `advance_uncompressed` cannot run between
+    // them. Once a tail region flips to passthrough, every later tail region
+    // was coded on the probability state the flip discards; labelling it a
+    // state-reset LZMA chunk would desynchronise the decoder (lazippy#20's
+    // priced hold-back reached this on squishy/tool.bin). Those regions go
+    // out as passthrough too: the bytes are exact, the cost is a raw tail.
+    let mut tail_flipped = false;
     for region in tail {
         // The zero-unpacked range-coder prologue flush only exists for the
-        // `.lzma` empty-stream convention; real regions carry bytes. The
-        // stream ends here, so a passthrough flip needs no state advance.
+        // `.lzma` empty-stream convention; real regions carry bytes.
         if region.unpacked > 0 {
-            let _ = handle_region(&mut out, region);
+            tail_flipped |= handle_region(&mut out, region, tail_flipped);
         }
     }
     // The sole 0x00 end marker terminates the stream.

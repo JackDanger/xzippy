@@ -153,7 +153,8 @@ fn encode_fragment(input: &[u8], effective_dict: u32) -> XzippyResult<Vec<u8>> {
 }
 
 /// The measurement knob naming the per-fragment backend at run time:
-/// `wrapper`, `greedy`, `greedy:<nice_len>:<depth>`, or `priced`. Unset (or
+/// `wrapper`, `greedy`, `greedy:<nice_len>:<depth>`, `priced`, or
+/// `priced:<depth>`. Unset (or
 /// unparseable) leaves the build's default route — byte-identical to the
 /// knob-free behaviour. It composes with `XZIPPY_PAR_THREADS`: every
 /// fragment of the parallel framing encodes through the named backend.
@@ -165,6 +166,9 @@ pub fn parse_backend(value: &str) -> Option<EncodeBackend> {
         "wrapper" => EncodeBackend::Wrapper,
         "greedy" => EncodeBackend::NativeGreedy,
         "priced" => EncodeBackend::NativePriced,
+        other if other.starts_with("priced:") => EncodeBackend::NativePricedAt {
+            depth: other["priced:".len()..].parse().ok()?,
+        },
         other => {
             let mut it = other.strip_prefix("greedy:")?.split(':');
             let nice_len = it.next()?.parse().ok().filter(|&n: &usize| n >= 2)?;
@@ -199,7 +203,10 @@ fn fragment_with_backend(
         EncodeBackend::NativeGreedyAt { nice_len, depth } => {
             lzma2::NativeParse::Greedy { nice_len, depth }
         }
-        EncodeBackend::NativePriced => lzma2::NativeParse::Priced,
+        EncodeBackend::NativePriced => lzma2::NativeParse::Priced {
+            depth: lzma2::PRICED_PARSE_DEPTH,
+        },
+        EncodeBackend::NativePricedAt { depth } => lzma2::NativeParse::Priced { depth },
     };
     match lzma2::encode_lzma2_stream_persistent_with(input, CHUNK_PROPS_BYTE, effective_dict, parse)
     {
@@ -244,6 +251,12 @@ pub enum EncodeBackend {
     },
     /// The native persistent orchestration on lazippy's priced parse.
     NativePriced,
+    /// The native persistent orchestration on lazippy's priced parse at an
+    /// explicit match-finder walk `depth` (0 = lazippy's tier default).
+    NativePricedAt {
+        /// Match-finder walk budget per position.
+        depth: usize,
+    },
 }
 
 /// [`encode_7z`] through one named backend, single-threaded (the

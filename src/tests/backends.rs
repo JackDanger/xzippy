@@ -8,7 +8,7 @@ use crate::encode::{encode_7z_with_backend, parse_backend, EncodeBackend};
 
 use super::fixtures;
 
-const BACKENDS: [EncodeBackend; 4] = [
+const BACKENDS: [EncodeBackend; 5] = [
     EncodeBackend::Wrapper,
     EncodeBackend::NativeGreedy,
     EncodeBackend::NativeGreedyAt {
@@ -16,6 +16,7 @@ const BACKENDS: [EncodeBackend; 4] = [
         depth: 8,
     },
     EncodeBackend::NativePriced,
+    EncodeBackend::NativePricedAt { depth: 0 },
 ];
 
 fn samples() -> Vec<(&'static str, Vec<u8>)> {
@@ -75,6 +76,10 @@ fn backend_knob_grammar() {
     assert_eq!(parse_backend(" greedy "), Some(EncodeBackend::NativeGreedy));
     assert_eq!(parse_backend("priced"), Some(EncodeBackend::NativePriced));
     assert_eq!(
+        parse_backend("priced:0"),
+        Some(EncodeBackend::NativePricedAt { depth: 0 })
+    );
+    assert_eq!(
         parse_backend("greedy:64:16"),
         Some(EncodeBackend::NativeGreedyAt {
             nice_len: 64,
@@ -90,5 +95,60 @@ fn backend_knob_grammar() {
         "greedy:64:16:1",
     ] {
         assert_eq!(parse_backend(bad), None, "{bad:?}");
+    }
+}
+
+/// A passthrough flip inside the finish tail: an incompressible stretch
+/// whose budget cut lands in the encoder's held-back tail, followed by a
+/// short compressible suffix, so `finish_stream` hands back two regions at
+/// once. The region after the flip must not ride a state-reset LZMA chunk
+/// (it was coded on the discarded state) — found by the census on
+/// squishy/tool.bin under lazippy#20's priced hold-back.
+#[test]
+fn tail_flip_round_trips_on_every_native_tier() {
+    let tiers = [
+        EncodeBackend::NativePricedAt { depth: 0 },
+        EncodeBackend::NativePriced,
+        EncodeBackend::NativeGreedy,
+    ];
+    for prefix in [0usize, 300_000] {
+        for rnd in (60_000..200_000).step_by(10_000) {
+            for suffix in [11usize, 200, 3000] {
+                let mut input = fixtures::mixed(prefix);
+                input.extend(fixtures::random_seeded(rnd));
+                input.extend(fixtures::mixed(suffix));
+                for backend in tiers {
+                    let (props, s) = encode_7z_with_backend(&input, 1 << 20, backend).unwrap();
+                    let out = crate::decode::decode_7z(&s, &props, input.len() as u64);
+                    assert!(
+                        out.as_deref().ok() == Some(&input[..]),
+                        "{backend:?} prefix={prefix} rnd={rnd} suffix={suffix}: {:x?}",
+                        chunk_kinds(&s)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The control byte (reset family for LZMA chunks) of every chunk.
+fn chunk_kinds(s: &[u8]) -> Vec<u8> {
+    let mut i = 0;
+    let mut kinds = Vec::new();
+    loop {
+        let c = s[i];
+        i += 1;
+        if c == 0 {
+            return kinds;
+        }
+        if c >= 0x80 {
+            let p = u16::from_be_bytes([s[i + 2], s[i + 3]]) as usize + 1;
+            i += 4 + usize::from(c >= 0xC0) + p;
+            kinds.push(c & 0xE0);
+        } else {
+            let u = u16::from_be_bytes([s[i], s[i + 1]]) as usize + 1;
+            i += 2 + u;
+            kinds.push(c);
+        }
     }
 }

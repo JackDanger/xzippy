@@ -47,14 +47,28 @@ fn main() {
         }
         walls.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let (props, stream) = last.unwrap();
-        let t = Instant::now();
-        let back = xzippy::decode::decode_7z(&stream, &props, input.len() as u64).expect("decode");
-        let dwall = t.elapsed().as_secs_f64();
-        assert!(back == input, "round-trip mismatch for {name}");
         if let Some(dir) = &emit {
             let tag = name.replace(':', "_");
             std::fs::write(format!("{dir}/{tag}.lzma2"), &stream).unwrap();
             std::fs::write(format!("{dir}/{tag}.props"), &props).unwrap();
+        }
+        let t = Instant::now();
+        let back = match xzippy::decode::decode_7z(&stream, &props, input.len() as u64) {
+            Ok(back) => back,
+            Err(e) => {
+                println!(
+                    "{name}\tin={}\tout={}\tDECODE_ERROR={e}",
+                    input.len(),
+                    stream.len()
+                );
+                continue;
+            }
+        };
+        let dwall = t.elapsed().as_secs_f64();
+        if back != input {
+            let at = back.iter().zip(&input).position(|(a, b)| a != b);
+            println!("{name}\tin={}\tMISMATCH first_diff={at:?}", input.len());
+            continue;
         }
         let med = walls[walls.len() / 2];
         println!(
