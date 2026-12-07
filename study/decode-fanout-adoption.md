@@ -108,7 +108,7 @@ live in one test binary, so the engine-level differential runs on every
   is 300 (`XZIPPY_DIFF_CASES` raises it).
 - `frame_local_coder_is_written_back`: the caller's coder comes back
   advanced on the walk's exit.
-- `cargo test --release -- --include-ignored`: 79/79 (7zz on PATH; oracle +
+- `cargo test --release -- --include-ignored`: 80/80 (after rebasing onto main `1c0d1aa`) (7zz on PATH; oracle +
   7zz-accepts-our-encode suites included). clippy `--all-targets -D
   warnings` (pre-commit hook) and rustfmt clean.
 - **Byte-CRC vs lzma-rust2**: `dec_wall` asserts xzippy (both arms) ==
