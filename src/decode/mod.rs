@@ -79,7 +79,31 @@ pub fn decode_7z(
     // Validate the props byte first so out-of-range codes keep their
     // dedicated [`XzippyError::InvalidProperties`] shape.
     props_byte_to_dict_size(props_bytes[0])?;
-    decode_chunk_stream(input, props_bytes[0], uncompressed_size)
+    decode_chunk_stream::<true>(input, props_bytes[0], uncompressed_size)
+}
+
+/// [`decode_7z`] through the pre-adoption tree walks (one
+/// `RangeDecoder::decode_bit` per tree level) instead of lazippy's fan-out
+/// walks. Output and errors are identical by construction; this exists only
+/// as the differential tests' reference and the A/B arm of the `dec_wall`
+/// instrument (study/decode-fanout-adoption.md). Not a production path.
+///
+/// # Errors
+/// Exactly those of [`decode_7z`].
+#[doc(hidden)]
+pub fn decode_7z_single_bit_chain(
+    input: &[u8],
+    props_bytes: &[u8],
+    uncompressed_size: u64,
+) -> XzippyResult<Vec<u8>> {
+    if props_bytes.len() != 1 {
+        return Err(XzippyError::Backend(format!(
+            "LZMA2 expects exactly 1 props byte, got {}",
+            props_bytes.len()
+        )));
+    }
+    props_byte_to_dict_size(props_bytes[0])?;
+    decode_chunk_stream::<false>(input, props_bytes[0], uncompressed_size)
 }
 
 /// Walk the LZMA2 control-chunk stream and accumulate exactly
@@ -96,7 +120,7 @@ pub fn decode_7z(
 /// | `0xA0-0xBF`   | LZMA           | reset state                            |
 /// | `0xC0-0xDF`   | LZMA           | reset state + props                    |
 /// | `0xE0-0xFF`   | LZMA           | reset everything (dict + state + props)|
-fn decode_chunk_stream(
+fn decode_chunk_stream<const FAN: bool>(
     input: &[u8],
     props_byte: u8,
     uncompressed_size: u64,
@@ -180,7 +204,7 @@ fn decode_chunk_stream(
             let mut rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
             let target = out.len() + unpacked;
             engine.set_window_pos(window_pos);
-            engine.decode_chunk(&mut rc, &mut dict, &mut out, target)?;
+            engine.decode_chunk::<FAN>(&mut rc, &mut dict, &mut out, target)?;
             window_pos += unpacked;
             // Faithful to the reference read loop's `is_finished` check: after
             // the chunk the range coder must have consumed the chunk's packed
