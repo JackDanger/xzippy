@@ -24,6 +24,7 @@ encode wall — retained until the priced-tier wall cost comes down).
 | fragmented work queue (`perf/frag-queue`) | ✅ (`encode_7z_with_fragment_queue`: one queue over the whole call's file set, knob threads = queue workers; census-bundle A/B vs the #58-era coordinator: 4-CPU wall +57–59%, 2-CPU +33%, knob=1 within ±5%, archives byte-identical; `NOTES.md`) |
 | encode backend selector (`EncodeBackend`, `XZIPPY_ENC_BACKEND`) | ✅ (wrapper / native greedy[:nice:depth] / native priced, run-time A/B; default bytes unchanged) |
 | native encode as production | ❌ not flipped — re-census vs lazippy `1688a75` (t=1 1m): lazy greedy 0.50× 7zz wall / 1.082× bytes, priced:0 1.61× / 0.983×, wrapper 1.40× / 0.987×; 0/30 members pass both axes (`study/native-greedy-encode.md`) |
+| decode output-backed window | ✅ (`src/decode/window.rs`: decode straight into the output; raw LZMA2 1.073× geomean, `7zippy t` 1.102× → 1.15× of 7zz; ring kept as `decode_7z_ring_window` A/B; `study/decode-output-window.md`) |
 | fuzz | ⬜ |
 
 **Encode backend (default):** `lzma-rust2 v0.16` (`Lzma2Writer`).
@@ -50,7 +51,7 @@ the #58-era `ceil(cpus/par)` file-job fan-out with the knob's worker count. The
 single-file route delegates to the queue core (`min(threads, fragments)` workers),
 so its bytes stay pinned; census-bundle A/B: 4-CPU wall +57–59%, 2-CPU +33%,
 knob=1 within ±5%, archives byte-identical per run.
-**Decode:** xzippy-owned LZMA2 chunk orchestration in `src/decode/` — control-byte walk
+**Decode:** output-backed window (`src/decode/window.rs`, lazippy#21's shape): the decode destination is the dictionary's backing store, every byte written once; lazippy's ring `Dict` stays only as the `decode_7z_ring_window` reference/A-B arm. xzippy-owned LZMA2 chunk orchestration in `src/decode/` — control-byte walk
 (big-endian unpacked/compressed size fields), uncompressed-chunk passthrough, and
 dict/state reset semantics — driving lazippy's public `RangeDecoder` and `Dict` through
 the chunk-local LZMA engine in `src/decode/engine.rs`. Its tree walks are lazippy's

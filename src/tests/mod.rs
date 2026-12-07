@@ -8,3 +8,4 @@ pub mod native_persistent;
 pub mod oracle;
 pub mod par_encode;
 pub mod round_trip;
+pub mod window_shapes;

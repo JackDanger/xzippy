@@ -26,7 +26,7 @@
 //! instantiation: the differential tests' reference and the A/B arm of the
 //! `dec_wall` instrument (`decode::decode_7z_single_bit_chain`).
 
-use lazippy::decode::dict::Dict;
+use super::window::Window;
 use lazippy::range_coder::decoder::RangeDecoder;
 use lazippy::range_coder::decoder::PROB_INIT;
 
@@ -229,44 +229,43 @@ impl Engine {
     /// # Errors
     /// [`XzippyError::Backend`] for distance corruption and for a chunk's
     /// end marker arriving before its declared size.
-    pub(crate) fn decode_chunk<'a, const FAN: bool>(
+    pub(crate) fn decode_chunk<'a, const FAN: bool, W: Window>(
         &mut self,
         rc: &mut RangeDecoder<'a>,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        w: &mut W,
         target_len: usize,
     ) -> XzippyResult<()> {
         let parked = RangeDecoder::new(&PARKED_RC).expect("5-byte zero header is a valid coder");
         let mut local = std::mem::replace(rc, parked);
-        let result = self.decode_chunk_walk::<FAN>(&mut local, dict, out, target_len);
+        let result = self.decode_chunk_walk::<FAN, W>(&mut local, w, target_len);
         *rc = local;
         result
     }
 
     #[inline(always)]
-    fn decode_chunk_walk<const FAN: bool>(
+    fn decode_chunk_walk<const FAN: bool, W: Window>(
         &mut self,
         rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        w: &mut W,
         target_len: usize,
     ) -> XzippyResult<()> {
-        while out.len() < target_len {
+        while w.out_len() < target_len {
             if self.end_marker {
                 return Err(XzippyError::backend(
                     "end-of-stream marker before the declared size",
                 ));
             }
+            w.ensure_room();
             let pos_state = self.pos & self.pos_mask;
             let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
             if bit == 0 {
-                self.decode_literal::<FAN>(rc, dict, out);
+                self.decode_literal::<FAN, W>(rc, w);
             } else {
                 let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
                 if rep_bit == 0 {
-                    self.decode_match::<FAN>(rc, dict, out, pos_state)?;
+                    self.decode_match::<FAN, W>(rc, w, pos_state)?;
                 } else {
-                    self.decode_rep_match::<FAN>(rc, dict, out, pos_state)?;
+                    self.decode_rep_match::<FAN, W>(rc, w, pos_state)?;
                 }
             }
         }
@@ -274,13 +273,8 @@ impl Engine {
     }
 
     #[inline(always)]
-    fn decode_literal<const FAN: bool>(
-        &mut self,
-        rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
-    ) {
-        let sub = literal_sub_index(dict.get_byte(0), self.pos, self.lp_mask, self.lc_bits);
+    fn decode_literal<const FAN: bool, W: Window>(&mut self, rc: &mut RangeDecoder, w: &mut W) {
+        let sub = literal_sub_index(w.get_byte(0), self.pos, self.lp_mask, self.lc_bits);
         let in_literal_state = self.state_is_literal();
         let reps0 = self.reps[0];
         let row = &mut self.literal_probs[sub];
@@ -292,24 +286,23 @@ impl Engine {
                 ref_walk::literal(rc, row)
             }
         } else {
-            let match_byte = dict.get_byte(reps0 as usize) as u32;
+            let match_byte = w.get_byte(reps0 as usize) as u32;
             if FAN {
                 rc.decode_matched_literal_fanout(row, match_byte) as u8
             } else {
                 ref_walk::matched_literal(rc, row, match_byte)
             }
         };
-        dict.push_literal(byte, out);
+        w.push_literal(byte);
         self.pos += 1;
         self.update_literal_state();
     }
 
     #[inline(always)]
-    fn decode_match<const FAN: bool>(
+    fn decode_match<const FAN: bool, W: Window>(
         &mut self,
         rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        w: &mut W,
         pos_state: usize,
     ) -> XzippyResult<()> {
         self.update_match_state();
@@ -357,25 +350,24 @@ impl Engine {
             return Ok(());
         }
         self.reps[0] = dist;
-        dict.repeat(dist as usize, len as usize, out)
+        w.repeat(dist as usize, len as usize)
             .map_err(XzippyError::backend)?;
         self.pos += len as usize;
         Ok(())
     }
 
     #[inline(always)]
-    fn decode_rep_match<const FAN: bool>(
+    fn decode_rep_match<const FAN: bool, W: Window>(
         &mut self,
         rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        w: &mut W,
         pos_state: usize,
     ) -> XzippyResult<()> {
         if rc.decode_bit(&mut self.is_rep0[self.state as usize]) == 0 {
             if rc.decode_bit(&mut self.is_rep0_long[self.state as usize][pos_state]) == 0 {
                 self.update_short_rep_state();
                 // A short rep is a 1-byte match at `reps[0]`.
-                dict.repeat(self.reps[0] as usize, 1, out)
+                w.repeat(self.reps[0] as usize, 1)
                     .map_err(XzippyError::backend)?;
                 self.pos += 1;
                 return Ok(());
@@ -401,7 +393,7 @@ impl Engine {
         self.update_long_rep_state();
         let len = self.rep_len.decode::<FAN>(pos_state, rc);
         let dist = self.reps[0];
-        dict.repeat(dist as usize, len as usize, out)
+        w.repeat(dist as usize, len as usize)
             .map_err(XzippyError::backend)?;
         self.pos += len as usize;
         Ok(())
@@ -703,11 +695,11 @@ mod fanout_tests {
         let bytes = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
         let mut rc = RangeDecoder::new(&bytes).unwrap();
         let mut engine = Engine::new(93).unwrap();
-        let mut dict = Dict::new(1 << 16);
         let mut out = Vec::new();
+        let mut w = super::super::window::RingWindow::new(&mut out, 1 << 16);
         // Garbage input: either it decodes 64 bytes or errors on a bad
         // distance; both exits must leave the advanced coder behind.
-        let _ = engine.decode_chunk::<true>(&mut rc, &mut dict, &mut out, 64);
+        let _ = engine.decode_chunk::<true, _>(&mut rc, &mut w, 64);
         assert!(
             rc.consumed() > 5,
             "coder not written back: {}",
