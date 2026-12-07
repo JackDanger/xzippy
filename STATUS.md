@@ -22,19 +22,19 @@ encode wall — retained until the priced-tier wall cost comes down).
 | chunk-parallel encode (prototype, `perf/par-encode`) | ✅ prototype (`XZIPPY_PAR_THREADS`/`XZIPPY_PAR_CHUNK` knobs; census bundle 4-CPU wall +24% vs our own route at +0.21% bundle ratio, `NOTES.md`) |
 | fragmented work queue (`perf/frag-queue`) | ✅ (`encode_7z_with_fragment_queue`: one queue over the whole call's file set, knob threads = queue workers; census-bundle A/B vs the #58-era coordinator: 4-CPU wall +57–59%, 2-CPU +33%, knob=1 within ±5%, archives byte-identical; `NOTES.md`) |
 | encode backend selector (`EncodeBackend`, `XZIPPY_ENC_BACKEND`) | ✅ (wrapper / native greedy[:nice:depth] / native priced, run-time A/B; default bytes unchanged) |
-| native greedy encode as production | ❌ not flipped — census t=1 1m: greedy 0.90× 7zz wall but +16.6% bytes; wrapper 1.46× / 0.987 (`study/native-greedy-encode.md`) |
+| native encode as production | ❌ not flipped — re-census vs lazippy `1688a75` (t=1 1m): lazy greedy 0.50× 7zz wall / 1.082× bytes, priced:0 1.61× / 0.983×, wrapper 1.40× / 0.987×; 0/30 members pass both axes (`study/native-greedy-encode.md`) |
 | fuzz | ⬜ |
 
 **Encode backend (default):** `lzma-rust2 v0.16` (`Lzma2Writer`).
 **Encode (experimental):** `native-lzma2-encode` feature wires `encode_7z` to the native
 priced-parse route (lazippy `StreamingLzmaEncoder::with_optimal_parse`), one chunk per
 folder.
-**Encode (backend split, `study/native-greedy-encode.md`):** `XZIPPY_ENC_BACKEND=wrapper|greedy|greedy:<nice>:<depth>|priced`
+**Encode (backend split, `study/native-greedy-encode.md`):** `XZIPPY_ENC_BACKEND=wrapper|greedy|greedy:<nice>:<depth>|priced|priced:<depth>`
 routes every fragment through the named backend (composes with `XZIPPY_PAR_THREADS`);
 `encode_7z_with_backend` is the explicit API. 30-member census receipt (aarch64, 7zz 23.01, 1m, t=1):
 wrapper 1.46× wall / 0.987× bytes, native greedy 0.90× / 1.166×, greedy 32/8 0.16× / 1.237×;
 no native tier wins both axes, so the wrapper stays the production default. Named lever:
-lazippy `mf.rs` `HASH_BITS = 11` (2,048 head slots) — 18 bits measured 2.3–17× faster priced, −5–9% greedy bytes.
+lazippy `mf.rs` `HASH_BITS = 11` (2,048 head slots), since fixed by lazippy#20. Re-census 2026-12-07: lazy greedy 0.50× / 1.082×, priced:0 1.61× / 0.983× → still not flipped; the tail-flip chunk-label bug it surfaced is fixed (see the study).
 **Encode (parallel prototype):** `XZIPPY_PAR_THREADS` engages the chunk-parallel framing
 in `src/encode/par.rs` — fragments split at `XZIPPY_PAR_CHUNK` (default `max(4 MiB,
 2 x dict)`), encoded concurrently through the per-chunk path `encode_7z` owns, spliced
