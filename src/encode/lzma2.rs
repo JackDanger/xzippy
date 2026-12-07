@@ -136,6 +136,37 @@ pub(crate) fn encode_lzma2_stream_persistent(
     props_byte: u8,
     dict_size: u32,
 ) -> XzippyResult<Vec<u8>> {
+    encode_lzma2_stream_persistent_with(input, props_byte, dict_size, NativeParse::Priced)
+}
+
+/// Which `lazippy::enc` parse tier the persistent orchestration drives.
+///
+/// Both tiers share the whole chunk grammar below (persistent state, region
+/// budgets, passthrough flips); only the per-position symbol decision
+/// differs, so both decode through the same chunk walk by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeParse {
+    /// lazippy's greedy leaderboard over the hash-chain match finder at the
+    /// given `nice_len` / chain `depth` (lazippy's own defaults are
+    /// `NICE_LEN`/`CHAIN_DEPTH` = 96/96).
+    Greedy {
+        /// Stop searching once a match is this long.
+        nice_len: usize,
+        /// Hash-chain walk depth per position.
+        depth: usize,
+    },
+    /// The priced (optimal) parse tier at [`PRICED_PARSE_DEPTH`].
+    Priced,
+}
+
+/// The persistent orchestration with an explicit parse tier; see
+/// [`encode_lzma2_stream_persistent`] for the chunk grammar.
+pub(crate) fn encode_lzma2_stream_persistent_with(
+    input: &[u8],
+    props_byte: u8,
+    dict_size: u32,
+    parse: NativeParse,
+) -> XzippyResult<Vec<u8>> {
     let (lc, lp, pb) = parse_props_byte(props_byte)?;
     let mut out = Vec::with_capacity(input.len() / 2 + 16);
     if input.is_empty() {
@@ -144,19 +175,17 @@ pub(crate) fn encode_lzma2_stream_persistent(
         return Ok(out);
     }
 
-    let mut enc = StreamingLzmaEncoder::new(
-        lc,
-        lp,
-        pb,
-        dict_size.max(4096),
-        lazippy::enc::NICE_LEN,
-        lazippy::enc::CHAIN_DEPTH,
-    )
-    .map_err(|e| XzippyError::Backend(e.to_string()))?
-    // The 7z-facing route drives the priced (optimal) parse tier; see
-    // PRICED_PARSE_DEPTH for the depth's provenance.
-    .with_optimal_parse(PRICED_PARSE_DEPTH)
-    .with_region_budgets(UNPACKED_REGION_BUDGET, PACKED_REGION_BUDGET);
+    let (nice_len, depth) = match parse {
+        NativeParse::Greedy { nice_len, depth } => (nice_len, depth),
+        NativeParse::Priced => (lazippy::enc::NICE_LEN, lazippy::enc::CHAIN_DEPTH),
+    };
+    let mut enc = StreamingLzmaEncoder::new(lc, lp, pb, dict_size.max(4096), nice_len, depth)
+        .map_err(|e| XzippyError::Backend(e.to_string()))?;
+    if parse == NativeParse::Priced {
+        // PRICED_PARSE_DEPTH carries the depth's provenance.
+        enc = enc.with_optimal_parse(PRICED_PARSE_DEPTH);
+    }
+    let mut enc = enc.with_region_budgets(UNPACKED_REGION_BUDGET, PACKED_REGION_BUDGET);
 
     // Chunk grammar book-keeping, mirroring the reference writer's flags:
     // props ride the first LZMA chunk, the dict reset happens exactly once

@@ -1,5 +1,6 @@
 //! Integration test helpers and test suites for xzippy.
 
+pub mod backends;
 pub mod fixtures;
 pub mod native_encode;
 pub mod native_persistent;
