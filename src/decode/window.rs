@@ -116,26 +116,6 @@ impl<'a> FlatWindow<'a> {
         (self.out.len() - self.base).min(self.size)
     }
 
-    /// The overlapping (`dist + 1 < len`) match: source bytes are produced
-    /// by the copy itself (LZ77 RLE semantics), so it runs forward byte by
-    /// byte — into reserved capacity (`ensure_room`).
-    #[inline(always)]
-    fn repeat_overlap(&mut self, dist: usize, len: usize) {
-        let n = self.out.len();
-        debug_assert!(self.out.capacity() - n >= len);
-        // Safety: `ensure_room` reserved `SYMBOL_ROOM >= len` bytes past
-        // `n`; every read at `i - dist - 1` is below
-        // `i`, i.e. initialized — by the validated `dist < n - base`, or by
-        // this loop's earlier iterations.
-        unsafe {
-            let p = self.out.as_mut_ptr();
-            for i in n..n + len {
-                *p.add(i) = *p.add(i - dist - 1);
-            }
-            self.out.set_len(n + len);
-        }
-    }
-
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
@@ -185,27 +165,38 @@ impl Window for FlatWindow<'_> {
         // (273 + 16) spare bytes cover one match (len <= 273) plus the
         // 16-byte block over-copy.
         debug_assert!(self.out.capacity() - n >= SYMBOL_ROOM && len <= 273);
-        if len <= dist + 1 {
-            // Safety: source `[n - dist - 1, n - dist - 1 + len)` is
-            // initialized and ends at or before `n` (len <= dist + 1); the
-            // destination is reserved capacity (`ensure_room`).
-            // The 16-byte block form reads `[s, s + 16)` only when
-            // `dist >= 15` (so the read stays below `n`) and writes at most
-            // 16 bytes past `n`; bytes past `n + len` stay outside the
-            // vector's length and are overwritten by later writes.
-            unsafe {
-                let p = self.out.as_mut_ptr();
-                let src = p.add(n - dist - 1);
-                let dst = p.add(n);
-                if len <= 16 && dist >= 15 {
-                    core::ptr::copy_nonoverlapping(src, dst, 16);
-                } else {
-                    core::ptr::copy_nonoverlapping(src, dst, len);
+        // Safety (both arms): every source byte read is below `n + i` (the
+        // destination of the block being written) and at or above
+        // `n - full` (`dist < full`), so it is initialized: either before
+        // the match or written by an earlier block of this copy. Writes
+        // land in the reserved room: at most `len` rounded up to 16 past
+        // `n`, which `SYMBOL_ROOM` covers; bytes past `n + len` stay
+        // outside the vector's length and later writes overwrite them.
+        unsafe {
+            let p = self.out.as_mut_ptr();
+            let src = p.add(n - dist - 1);
+            let dst = p.add(n);
+            if dist >= 15 {
+                // 16-byte blocks: block `i` reads `[src + i, src + i + 16)`,
+                // which ends at `dst + i + 15 - dist <= dst + i`, so the
+                // blocks are exact LZ77 semantics even when the match
+                // overlaps itself (`len > dist + 1`).
+                let mut i = 0;
+                loop {
+                    core::ptr::copy_nonoverlapping(src.add(i), dst.add(i), 16);
+                    i += 16;
+                    if i >= len {
+                        break;
+                    }
                 }
-                self.out.set_len(n + len);
+            } else {
+                // Short distance: the source is produced by the copy itself
+                // (RLE-style); forward byte by byte.
+                for i in 0..len {
+                    *dst.add(i) = *src.add(i);
+                }
             }
-        } else {
-            self.repeat_overlap(dist, len);
+            self.out.set_len(n + len);
         }
         Ok(())
     }

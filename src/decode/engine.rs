@@ -135,10 +135,6 @@ impl Engine {
         })
     }
 
-    fn state_is_literal(&self) -> bool {
-        self.state < LIT_STATES
-    }
-
     /// Reset the probability model, state machine and reps — the LZMA2
     /// "reset state" chunk semantics (control `0xA0-0xBF`). The lc/lp/pb
     /// props carry over.
@@ -189,28 +185,6 @@ impl Engine {
         self.pos = pos;
     }
 
-    fn update_literal_state(&mut self) {
-        self.state = if self.state <= 3 {
-            0
-        } else if self.state <= 9 {
-            self.state - 3
-        } else {
-            self.state - 6
-        };
-    }
-
-    fn update_match_state(&mut self) {
-        self.state = if self.state < LIT_STATES { 7 } else { 10 };
-    }
-
-    fn update_long_rep_state(&mut self) {
-        self.state = if self.state < LIT_STATES { 8 } else { 11 };
-    }
-
-    fn update_short_rep_state(&mut self) {
-        self.state = if self.state < LIT_STATES { 9 } else { 11 };
-    }
-
     /// Decode exactly `target_len` bytes into `out` for one LZMA2 chunk.
     ///
     /// `FAN` selects the tree walks: `true` is the production fan-out path,
@@ -242,23 +216,49 @@ impl Engine {
         w: &mut W,
         target_len: usize,
     ) -> XzippyResult<()> {
+        // The per-symbol state lives in locals for the whole chunk (the
+        // probability stores through `self`'s tables would otherwise pin
+        // it to memory), and the previous byte rides in a register: the
+        // literal context of the next symbol needs it, and reading it back
+        // from the window is a store-to-load forward on the critical path.
+        let mut h = Hot {
+            state: self.state as usize,
+            pos: self.pos,
+            prev: w.get_byte(0),
+            end: self.end_marker,
+        };
+        let r = self.walk_symbols(rc, w, target_len, &mut h);
+        self.state = h.state as u8;
+        self.pos = h.pos;
+        self.end_marker = h.end;
+        r
+    }
+
+    #[inline(always)]
+    fn walk_symbols<C: Walks, W: Window>(
+        &mut self,
+        rc: &mut C,
+        w: &mut W,
+        target_len: usize,
+        h: &mut Hot,
+    ) -> XzippyResult<()> {
         while w.out_len() < target_len {
-            if self.end_marker {
+            if h.end {
                 return Err(XzippyError::backend(
                     "end-of-stream marker before the declared size",
                 ));
             }
             w.ensure_room();
-            let pos_state = self.pos & self.pos_mask;
-            let bit = rc.bit(&mut self.is_match[self.state as usize][pos_state]);
+            let pos_state = h.pos & self.pos_mask;
+            let bit = rc.bit(&mut self.is_match[h.state][pos_state]);
             if bit == 0 {
-                self.decode_literal::<C, W>(rc, w);
+                self.decode_literal::<C, W>(rc, w, h);
             } else {
-                let rep_bit = rc.bit(&mut self.is_rep[self.state as usize]);
+                let rep_bit = rc.bit(&mut self.is_rep[h.state]);
                 if rep_bit == 0 {
-                    self.decode_match::<C, W>(rc, w, pos_state)?;
+                    self.decode_match::<C, W>(rc, w, pos_state, h)?;
                 } else {
-                    self.decode_rep_match::<C, W>(rc, w, pos_state)?;
+                    self.decode_rep_match::<C, W>(rc, w, pos_state, h)?;
                 }
             }
         }
@@ -266,21 +266,29 @@ impl Engine {
     }
 
     #[inline(always)]
-    fn decode_literal<C: Walks, W: Window>(&mut self, rc: &mut C, w: &mut W) {
-        let sub = literal_sub_index(w.get_byte(0), self.pos, self.lp_mask, self.lc_bits);
-        let in_literal_state = self.state_is_literal();
-        let reps0 = self.reps[0];
-        let row = &mut self.literal_probs[sub];
-
-        let byte = if in_literal_state {
-            rc.literal(row) as u8
+    fn decode_literal<C: Walks, W: Window>(&mut self, rc: &mut C, w: &mut W, h: &mut Hot) {
+        // `state < 7` exactly when the previous symbol was a literal, whose
+        // byte is `h.prev`; after a match / rep the walk reads the window
+        // (it needs the match byte from there anyway).
+        let byte = if h.state < LIT_STATES as usize {
+            let sub = literal_sub_index(h.prev, h.pos, self.lp_mask, self.lc_bits);
+            rc.literal(&mut self.literal_probs[sub]) as u8
         } else {
-            let match_byte = w.get_byte(reps0 as usize) as u32;
-            rc.matched_literal(row, match_byte) as u8
+            let sub = literal_sub_index(w.get_byte(0), h.pos, self.lp_mask, self.lc_bits);
+            let match_byte = w.get_byte(self.reps[0] as usize) as u32;
+            rc.matched_literal(&mut self.literal_probs[sub], match_byte) as u8
         };
         w.push_literal(byte);
-        self.pos += 1;
-        self.update_literal_state();
+        h.prev = byte;
+        h.pos += 1;
+        // 0..=3 -> 0, 4..=9 -> state - 3, 10..=11 -> state - 6.
+        h.state -= if h.state <= 3 {
+            h.state
+        } else if h.state <= 9 {
+            3
+        } else {
+            6
+        };
     }
 
     #[inline(always)]
@@ -289,8 +297,9 @@ impl Engine {
         rc: &mut C,
         w: &mut W,
         pos_state: usize,
+        h: &mut Hot,
     ) -> XzippyResult<()> {
-        self.update_match_state();
+        h.state = if h.state < LIT_STATES as usize { 7 } else { 10 };
         self.reps[3] = self.reps[2];
         self.reps[2] = self.reps[1];
         self.reps[1] = self.reps[0];
@@ -320,13 +329,13 @@ impl Engine {
         }
 
         if dist == END_MARKER_DIST {
-            self.end_marker = true;
+            h.end = true;
             return Ok(());
         }
         self.reps[0] = dist;
         w.repeat(dist as usize, len as usize)
             .map_err(XzippyError::backend)?;
-        self.pos += len as usize;
+        h.pos += len as usize;
         Ok(())
     }
 
@@ -336,18 +345,20 @@ impl Engine {
         rc: &mut C,
         w: &mut W,
         pos_state: usize,
+        h: &mut Hot,
     ) -> XzippyResult<()> {
-        if rc.bit(&mut self.is_rep0[self.state as usize]) == 0 {
-            if rc.bit(&mut self.is_rep0_long[self.state as usize][pos_state]) == 0 {
-                self.update_short_rep_state();
+        let s = h.state;
+        let lit = s < LIT_STATES as usize;
+        if rc.bit(&mut self.is_rep0[s]) == 0 {
+            if rc.bit(&mut self.is_rep0_long[s][pos_state]) == 0 {
+                h.state = if lit { 9 } else { 11 };
                 // A short rep is a 1-byte match at `reps[0]`.
                 w.repeat(self.reps[0] as usize, 1)
                     .map_err(XzippyError::backend)?;
-                self.pos += 1;
+                h.pos += 1;
                 return Ok(());
             }
         } else {
-            let s = self.state as usize;
             let tmp: u32;
             if rc.bit(&mut self.is_rep1[s]) == 0 {
                 tmp = self.reps[1];
@@ -364,14 +375,23 @@ impl Engine {
             self.reps[0] = tmp;
         }
 
-        self.update_long_rep_state();
+        h.state = if lit { 8 } else { 11 };
         let len = self.rep_len.decode(pos_state, rc);
-        let dist = self.reps[0];
-        w.repeat(dist as usize, len as usize)
+        w.repeat(self.reps[0] as usize, len as usize)
             .map_err(XzippyError::backend)?;
-        self.pos += len as usize;
+        h.pos += len as usize;
         Ok(())
     }
+}
+
+/// The per-symbol decoder state, held in locals for a whole chunk.
+struct Hot {
+    state: usize,
+    pos: usize,
+    /// The last byte written to the window (0 before the first); only
+    /// read while `state < 7` (the previous symbol was a literal).
+    prev: u8,
+    end: bool,
 }
 
 // ── Length + distance models ─────────────────────────────────────────────────
