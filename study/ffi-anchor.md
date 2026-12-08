@@ -201,3 +201,47 @@ no better on any stream, worse on markup/photo/shape-lit.
 
 Not the census gap: `crc32fast` runs at 23 GB/s here (hardware CRC), and
 `7zippy t` vs `7zz t` on photo have the same minor-fault and syscall profile.
+
+## Step 5: `prev` dead on the match path (edfdc2b)
+
+`prev` is only read while `state < 7`; after a match or rep the loop now
+overwrites it with 0, so its old value is dead there and the allocator no
+longer spills it across the match walks. photo −3.2%, shape-lit −2.5%.
+
+## Step 6: per-branch literal state update, short-rep and 8-byte copies (370d96b)
+
+Each literal arm knows its state class: the normal arm (`state < 7`) is
+`state.saturating_sub(3)`, the matched arm (`7..=11`) a two-way select,
+instead of one three-way chain after the walk. `FlatCursor` gains a one-byte
+short rep and an 8-byte block tier for `7 <= dist < 15`. Alternating A/B vs
+step 5 (vs asm, 2 rounds): x-ray 1.079 → 1.047, sao 1.055 → 1.045, ooffice
+1.042 → 1.028, photo 1.041 → 1.031, shape-lit 1.039 → 1.030, winexe 1.026 →
+1.017.
+
+## Step 7: zero-padded chunk, one bounds guard per symbol (6cc6ec4)
+
+Every normalize was `cbnz; cmp cur, end; b.hs; ldrb; b` where the asm has a
+bare `ldrb` (7-Zip decodes the bulk only while `LZMA_REQUIRED_INPUT_MAX`
+bytes remain). The native coder now decodes each chunk (at most 64 KiB) from
+a reused copy followed by `CHUNK_PAD = 64` zero bytes: the read is unchecked
+and `Walks::guard` clamps `cur` to `end` at each symbol start. Sound because
+a bit normalizes at most once (one byte), the longest symbol is 48 bits, and
+past the end every byte is zero either way, so the clamp changes no decoded
+bit. `coder_running_past_a_short_chunk_matches_the_chain` drives the coder
+~100 KB of output past a ≤45-byte chunk on all three arms. Alternating A/B
+vs step 6 (vs asm, 2 rounds; a same-binary A/B on this box spreads ±0.5%):
+ooffice 1.032 → 1.012, winexe 1.017 → 1.003, x-ray 1.054 → 1.049, photo
+1.031 → 1.028, shape-match 0.967 → 0.960; markup and sao within noise.
+
+## Census (7zippy#87, 12 members, median of 5)
+
+| lane | lazippier main / 7zz | edfdc2b | 370d96b | 6cc6ec4 | 6cc6ec4, repeat |
+|---|---:|---:|---:|---:|---:|
+| lzma2 | 1.066 | 1.013 | 1.005 | 0.985 | 0.984 |
+| x86 | 1.040 | 0.990 | 0.985 | 0.962 | 0.962 |
+| arm | 1.058 | 1.007 | 1.000 | 0.976 | 0.982 |
+
+Every BCJ lane, and the lzma2 lane under it, is at or under 1.00x of 7zz.
+
+At 6cc6ec4 the members still above 1.00 on the lzma2 lane are x-ray 1.044,
+sao 1.039, photo 1.032 (literal-dense) and winexe 1.001.
