@@ -57,3 +57,12 @@ harness = false
 [[bench]]
 name = "encode"
 harness = false
+
+# Confidence-audit encode grid: 7-Zip's Lzma2Enc, xz 5.6.x's liblzma
+# encoder, and xzippy's two production backends over the same inputs.
+# Measurement only; `--features ffi-anchor` (the vendored competitors are
+# never part of the production crate).
+[[bench]]
+name = "encode_grid"
+harness = false
+required-features = ["ffi-anchor"]
