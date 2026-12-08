@@ -136,3 +136,37 @@ differential (`engine::walk_tests`, 20 000 cases × 8 walks, native and
 fan-out vs the single-bit chain, including runs into the zero padding); the
 corruption/truncation differential (`tests::fanout_walk`, 3 000 cases,
 native == fan-out == chain on every Ok and every error string).
+
+## Step 2: per-symbol state and match copies
+
+- **Hot state in locals** (`engine.rs::Hot`): `state`, `pos` and the end flag live
+  in chunk-local registers; the previous byte rides in a register for normal literals
+  (`state < 7` means the previous symbol was a literal, so the next literal's
+  context does not wait on a store-to-load forward of the byte just written).
+  Measured shapes of it:
+  - reloading `prev = get_byte(0)` after every match cost x-ray +2% and markup +6%
+    (a byte read out of the 16-byte block store just issued); matched literals read
+    the window themselves instead;
+  - keeping the four reps local too spilled on the rep-heavy path (x-ray
+    212.8 → 217.3 ms); they stay in `self`.
+- **16-byte block copies for every `dist >= 15` match** (`window.rs`): block `i`
+  reads `[src + i, src + i + 16)`, which ends at or before its destination, so
+  this is exact LZ77 semantics even for self-overlapping matches. Short reps and
+  short matches no longer take a runtime-length `memcpy` call; distances below 15
+  copy byte by byte.
+- **Matched literal, re-measured**: inside the new loop the phase-split walk
+  (agree phase, one data-random branch at the split, then the precomputed-index
+  tail) beats the branch-free four-grandchild walk: x-ray 211.6 → 203.9 ms,
+  ooffice 96.9 → 95.7, shape-rep 91.2 → 90.9. The branch-free walk's extra index
+  arithmetic costs more than the mispredict once the per-symbol state holds more
+  registers. The phase-split walk is what ships.
+
+After step 2 (before the matched-literal flip) the geomean was **0.984×** of the asm.
+
+## Step 3: measured NO-GOs (alternating A/B of two bench binaries, 3 rounds × median of 5)
+
+| lever | x-ray | shape-lit | photo | markup | verdict |
+|---|---:|---:|---:|---:|---|
+| decision bits branch on the compare (asm goto `cmp; b.hs`, update inside each arm, 7-Zip asm style) | +3% | +0.4% | +0.4% | +5% | NO-GO: the select shape wins on this core |
+| branch-free normalize in the literal walk (always load, shift 8 or 0) | +1% | **+17%** | **+21%** | +2% | NO-GO: the normalize branch predicts well |
+| two literal-row base pointers (opaque `base + 1`, so each child load is `ldrh [base, c, lsl #1]`) | 0% | **+41%** | **+54%** | +3% | NO-GO: LLVM can no longer prove the probability store does not alias the next loads, and serializes them |

@@ -232,67 +232,57 @@ impl Walks for Rc<'_> {
 
     #[inline(always)]
     fn matched_literal(&mut self, row: &mut [u16; LIT_ROW], match_byte: u32) -> u32 {
-        // The reference walk reads node `offs + (match_bit & offs) + sym`,
-        // `offs` = 0x100 while every decoded bit has agreed with the match
-        // byte and 0 from the first disagreement on. Branch-free here (the
-        // disagreement point is data-random, so a phase branch mispredicts
-        // once per matched literal): before each bit, the four grandchild
-        // indices (this bit x the next bit) are computed from known state,
-        // so after the compare one select per child picks the next level's
-        // indices, whose probabilities load a whole level ahead.
+        // The reference walk reads node `offset + match_bit + sym`, `offset`
+        // 0x100 while every decoded bit agreed with the match byte and 0
+        // from the first disagreement on (the rest is the plain tree).
+        // Phase one loads both successors (agree / split) ahead of each bit
+        // and continues on the agreeing one without a select; the
+        // disagreement exits to the plain precomputed-index tail. (A
+        // branch-free four-grandchild walk measured slower inside the
+        // engine: study/ffi-anchor.md step 2.)
         let mut r = Regs::load(self);
-        let m = LIT_ROW - 1;
-        // `mb`'s bit 8 is the current level's match bit.
         let mut mb = match_byte << 1;
-        let mut s = 1usize;
-        let mut offs = 0x100usize;
-        let mut idx = offs + (mb as usize & 0x100 & offs) + s;
+        let mut sym = 1usize;
+        let mut idx = 0x100 + (mb & 0x100) as usize + 1;
         let mut p = row[idx] as u32;
-        // Index of child `b` of `(s, offs)` at the level whose match bit is
-        // `mbv` (the parent's match bit `pmbv` decides agreement).
-        #[inline(always)]
-        fn child(s: usize, offs: usize, pmbv: usize, mbv: usize, b: usize) -> (usize, usize) {
-            let o = if (b << 8) == pmbv { offs } else { 0 };
-            (o + (mbv & o) + 2 * s + b, o)
-        }
-        let mbv0 = mb as usize & 0x100;
-        let mbv1 = (mb << 1) as usize & 0x100;
-        let (mut i0, mut o0) = child(s, offs, mbv0, mbv1, 0);
-        let (mut i1, mut o1) = child(s, offs, mbv0, mbv1, 1);
-        debug_assert!(i0 < LIT_ROW && i1 < LIT_ROW);
-        let mut q0 = row[i0 & m] as u32;
-        let mut q1 = row[i1 & m] as u32;
-        let mut level = 0;
+        let mut level = 0u32;
         while level < 8 {
-            let mbv = (mb << 1) as usize & 0x100; // children's level
-            let mbv2 = (mb << 2) as usize & 0x100; // grandchildren's level
-                                                   // Grandchildren of child 0 and child 1.
-            let (g00, _) = child(2 * s, o0, mbv, mbv2, 0);
-            let (g01, _) = child(2 * s, o0, mbv, mbv2, 1);
-            let (g10, _) = child(2 * s + 1, o1, mbv, mbv2, 0);
-            let (g11, _) = child(2 * s + 1, o1, mbv, mbv2, 1);
+            let mbit = ((mb >> 8) & 1) as usize;
+            let mbn = ((mb << 1) & 0x100) as usize;
+            let s2 = sym << 1;
+            let i_agree = (0x100 + mbn + s2 + mbit) & (LIT_ROW - 1);
+            let i_split = (s2 + (mbit ^ 1)) & (LIT_ROW - 1);
+            let p_agree = row[i_agree] as u32;
+            let p_split = row[i_split] as u32;
             let (one, np) = r.step(p);
-            row[idx & m] = np;
-            s = 2 * s + one as usize;
-            p = if one { q1 } else { q0 };
-            idx = if one { i1 } else { i0 };
-            offs = if one { o1 } else { o0 };
-            let (c0, c1) = if one { (g10, g11) } else { (g00, g01) };
+            row[idx & (LIT_ROW - 1)] = np;
+            sym = s2 | one as usize;
             mb <<= 1;
             level += 1;
-            if level < 8 {
-                // The grandchildren's `offs` (needed one level further on).
-                let pm = mb as usize & 0x100;
-                o0 = if pm == 0 { offs } else { 0 };
-                o1 = if pm != 0 { offs } else { 0 };
-                i0 = c0;
-                i1 = c1;
-                q0 = row[c0 & m] as u32;
-                q1 = row[c1 & m] as u32;
+            if one as usize != mbit {
+                let mut p = p_split;
+                let mut c = (2 * sym) & (LIT_ROW - 1);
+                let mut p0 = row[c] as u32;
+                let mut p1 = row[(c + 1) & (LIT_ROW - 1)] as u32;
+                while level < 8 {
+                    let (one, np) = r.step(p);
+                    row[sym & (LIT_ROW - 1)] = np;
+                    let (g0, g1) = (2 * c, 2 * c + 2);
+                    sym = c + one as usize;
+                    p = if one { p1 } else { p0 };
+                    c = (if one { g1 } else { g0 }) & (LIT_ROW - 1);
+                    p0 = row[c] as u32;
+                    p1 = row[(c + 1) & (LIT_ROW - 1)] as u32;
+                    level += 1;
+                }
+                r.store(self);
+                return sym as u32 - 0x100;
             }
+            p = p_agree;
+            idx = i_agree;
         }
         r.store(self);
-        s as u32 - 0x100
+        sym as u32 - 0x100
     }
 
     #[inline(always)]
