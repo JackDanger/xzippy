@@ -1,9 +1,10 @@
-//! Engine-level differential gate for the fan-out adoption
-//! (study/decode-fanout-adoption.md): `decode_7z` (lazippy fan-out walks)
-//! against `decode_7z_single_bit_chain` (the pre-adoption per-bit walks) over
+//! Engine-level differential gate: `decode_7z` (xzippy's own range decoder,
+//! `src/decode/rc.rs`, study/ffi-anchor.md) and `decode_7z_lazippy_fanout`
+//! (lazippy's fan-out walks, study/decode-fanout-adoption.md) against
+//! `decode_7z_single_bit_chain` (the pre-adoption per-bit walks) over
 //! thousands of random LZMA2 streams — random lc/lp/pb, chunk sizes, payload
 //! shapes (literal-heavy, match-heavy, incompressible passthrough) — plus
-//! corrupted and truncated variants, where both arms must return the same
+//! corrupted and truncated variants, where every arm must return the same
 //! bytes or the same error.
 
 use crate::decode::{decode_7z, decode_7z_single_bit_chain};
@@ -81,10 +82,13 @@ fn both(stream: &[u8], props: &[u8], n: u64) -> (String, String) {
         Ok(v) => format!("ok:{}:{:016x}", v.len(), fnv(&v)),
         Err(e) => format!("err:{e}"),
     };
-    (
-        show(decode_7z(stream, props, n)),
-        show(decode_7z_single_bit_chain(stream, props, n)),
-    )
+    let native = show(decode_7z(stream, props, n));
+    let fan = show(crate::decode::decode_7z_lazippy_fanout(stream, props, n));
+    assert_eq!(
+        native, fan,
+        "native walks diverge from lazippy's fan-out walks"
+    );
+    (native, show(decode_7z_single_bit_chain(stream, props, n)))
 }
 
 fn fnv(v: &[u8]) -> u64 {
@@ -149,4 +153,37 @@ fn fanout_decode_matches_single_bit_chain_on_random_streams() {
         ok_corrupt > 0 && err_corrupt > 0,
         "{ok_corrupt} ok / {err_corrupt} err"
     );
+}
+
+/// One LZMA2 chunk of a few packed bytes claiming a large unpacked size:
+/// the coder runs far past the chunk's end (zero padding), which the native
+/// coder serves from its padded copy behind a per-symbol guard. Every arm
+/// must agree byte for byte or on the exact error.
+#[test]
+fn coder_running_past_a_short_chunk_matches_the_chain() {
+    let mut rng = Rng(0x0BAD_C0DE_5EED_F00D);
+    for case in 0..400 {
+        let packed = 5 + rng.below(40) as usize;
+        let unpacked = 1 + rng.below(1 << 17) as usize;
+        let mut s = vec![
+            0xE0 | ((unpacked - 1) >> 16) as u8,
+            ((unpacked - 1) >> 8) as u8,
+            (unpacked - 1) as u8,
+            ((packed - 1) >> 8) as u8,
+            (packed - 1) as u8,
+            random_props(&mut rng),
+            0,
+        ];
+        for _ in 1..packed {
+            s.push(match case % 3 {
+                0 => rng.below(256) as u8,
+                1 => 0xFF,
+                _ => 0,
+            });
+        }
+        s.push(0);
+        let props = [dict_size_to_props_byte(DEFAULT_DICT_SIZE)];
+        let (a, b) = both(&s, &props, unpacked as u64);
+        assert_eq!(a, b, "case {case}: packed {packed}, unpacked {unpacked}");
+    }
 }

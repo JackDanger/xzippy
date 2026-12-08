@@ -7,6 +7,7 @@ license = "Zlib"
 repository = "https://github.com/JackDanger/xzippy"
 authors = ["Jack Danger Canty"]
 build = "build.rs"
+exclude = ["external/", "study/"]
 
 [dependencies]
 thiserror = "1"
@@ -23,9 +24,24 @@ lzma-rust2 = { version = "0.16", features = ["encoder"] }
 # CLI builds opt in via `lazippier/native-lzma2-encode`; the wrapper stays
 # the wire-up's documented fallback.
 native-lzma2-encode = []
+# Bench/test-only: compile 7-Zip's C LZMA2 decoder (external/7zip submodule)
+# as the per-section oracle. Never part of the production path.
+ffi-anchor = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1.2", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "ffi_anchor"
+harness = false
+required-features = ["ffi-anchor"]
+
+[[test]]
+name = "ffi_oracle"
+required-features = ["ffi-anchor"]
 
 [[bench]]
 name = "decode"

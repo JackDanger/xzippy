@@ -19,6 +19,7 @@ use lazippy::range_coder::decoder::RangeDecoder;
 use crate::error::{XzippyError, XzippyResult};
 
 mod engine;
+mod rc;
 pub(crate) mod window;
 
 use engine::Engine;
@@ -80,7 +81,7 @@ pub fn decode_7z(
     // Validate the props byte first so out-of-range codes keep their
     // dedicated [`XzippyError::InvalidProperties`] shape.
     props_byte_to_dict_size(props_bytes[0])?;
-    decode_with::<true, true>(input, props_bytes[0], uncompressed_size)
+    decode_with::<NATIVE, true>(input, props_bytes[0], uncompressed_size)
 }
 
 /// [`decode_7z`] through lazippy's ring [`lazippy::decode::dict::Dict`]
@@ -105,7 +106,7 @@ pub fn decode_7z_ring_window(
         )));
     }
     props_byte_to_dict_size(props_bytes[0])?;
-    decode_with::<true, false>(input, props_bytes[0], uncompressed_size)
+    decode_with::<NATIVE, false>(input, props_bytes[0], uncompressed_size)
 }
 
 /// [`decode_7z`] through the pre-adoption tree walks (one
@@ -129,14 +130,44 @@ pub fn decode_7z_single_bit_chain(
         )));
     }
     props_byte_to_dict_size(props_bytes[0])?;
-    decode_with::<false, true>(input, props_bytes[0], uncompressed_size)
+    decode_with::<CHAIN, true>(input, props_bytes[0], uncompressed_size)
 }
+
+/// [`decode_7z`] through lazippy's public child fan-out walks
+/// (`RangeDecoder::decode_literal_fanout` & co.) instead of xzippy's own
+/// range decoder (`rc.rs`). Output and errors are identical by contract;
+/// this is the A/B arm of the `ffi_anchor` bench and a differential
+/// reference (study/ffi-anchor.md). Not a production path.
+///
+/// # Errors
+/// Exactly those of [`decode_7z`].
+#[doc(hidden)]
+pub fn decode_7z_lazippy_fanout(
+    input: &[u8],
+    props_bytes: &[u8],
+    uncompressed_size: u64,
+) -> XzippyResult<Vec<u8>> {
+    if props_bytes.len() != 1 {
+        return Err(XzippyError::Backend(format!(
+            "LZMA2 expects exactly 1 props byte, got {}",
+            props_bytes.len()
+        )));
+    }
+    props_byte_to_dict_size(props_bytes[0])?;
+    decode_with::<FANOUT, true>(input, props_bytes[0], uncompressed_size)
+}
+
+/// Walk selectors for [`decode_with`]: xzippy's own range decoder (the
+/// production path), lazippy's fan-out walks, lazippy's `decode_bit` chain.
+const NATIVE: u8 = 2;
+const FANOUT: u8 = 1;
+const CHAIN: u8 = 0;
 
 /// Allocate the output and pick the window shape: `FLAT` decodes straight
 /// into the output (the dictionary's backing store is the decode
 /// destination — every entry point here returns the whole output, so no
 /// caller needs the window past the decode); `!FLAT` keeps lazippy's ring.
-fn decode_with<const FAN: bool, const FLAT: bool>(
+fn decode_with<const WALK: u8, const FLAT: bool>(
     input: &[u8],
     props_byte: u8,
     uncompressed_size: u64,
@@ -150,10 +181,10 @@ fn decode_with<const FAN: bool, const FLAT: bool>(
     let mut out = Vec::with_capacity(out_len.min(1 << 28) + room);
     if FLAT {
         let mut w = window::FlatWindow::new(&mut out, dict_len);
-        decode_chunk_stream::<FAN, _>(input, out_len, &mut w)?;
+        decode_chunk_stream::<WALK, _>(input, out_len, &mut w)?;
     } else {
         let mut w = window::RingWindow::new(&mut out, dict_len);
-        decode_chunk_stream::<FAN, _>(input, out_len, &mut w)?;
+        decode_chunk_stream::<WALK, _>(input, out_len, &mut w)?;
     }
     Ok(out)
 }
@@ -172,7 +203,7 @@ fn decode_with<const FAN: bool, const FLAT: bool>(
 /// | `0xA0-0xBF`   | LZMA           | reset state                            |
 /// | `0xC0-0xDF`   | LZMA           | reset state + props                    |
 /// | `0xE0-0xFF`   | LZMA           | reset everything (dict + state + props)|
-fn decode_chunk_stream<const FAN: bool, W: Window>(
+fn decode_chunk_stream<const WALK: u8, W: Window>(
     input: &[u8],
     out_len: usize,
     w: &mut W,
@@ -187,6 +218,10 @@ fn decode_chunk_stream<const FAN: bool, W: Window>(
     // pos-state and literal contexts read from — mirrored into the engine
     // before each chunk decodes.
     let mut window_pos = 0usize;
+    // The native coder decodes from a copy of each chunk followed by
+    // `CHUNK_PAD` zero bytes, so its reads need no bounds checks (packed
+    // chunks are at most 64 KiB; the copy is noise next to the decode).
+    let mut padded: Vec<u8> = Vec::new();
 
     while w.out_len() < out_len {
         if pos >= input.len() {
@@ -248,10 +283,38 @@ fn decode_chunk_stream<const FAN: bool, W: Window>(
             }
             let chunk = &input[pos..pos + packed];
             pos += packed;
-            let mut rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
             let target = w.out_len() + unpacked;
             engine.set_window_pos(window_pos);
-            engine.decode_chunk::<FAN, W>(&mut rc, w, target)?;
+            let consumed = match WALK {
+                NATIVE => {
+                    padded.clear();
+                    padded.extend_from_slice(chunk);
+                    padded.resize(chunk.len() + rc::CHUNK_PAD, 0);
+                    let mut rc = match rc::Rc::new_padded(&padded, chunk.len()) {
+                        Some(rc) => rc,
+                        // Same errors as lazippy's constructor.
+                        None => {
+                            return Err(map_lazippy_error(
+                                RangeDecoder::new(chunk).err().expect("rejected header"),
+                            ))
+                        }
+                    };
+                    engine.decode_chunk(&mut rc, w, target)?;
+                    rc::Walks::consumed(&rc)
+                }
+                FANOUT => {
+                    let rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
+                    let mut rc = rc::LazippyWalks::<true>(rc);
+                    engine.decode_chunk(&mut rc, w, target)?;
+                    rc::Walks::consumed(&rc)
+                }
+                _ => {
+                    let rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
+                    let mut rc = rc::LazippyWalks::<false>(rc);
+                    engine.decode_chunk(&mut rc, w, target)?;
+                    rc::Walks::consumed(&rc)
+                }
+            };
             window_pos += unpacked;
             // Faithful to the reference read loop's `is_finished` check: after
             // the chunk the range coder must have consumed the chunk's packed
@@ -259,7 +322,7 @@ fn decode_chunk_stream<const FAN: bool, W: Window>(
             // the reference decoder's trailing normalize consumes at most one
             // more tail byte (`normalize` reads only while `range < TOP`), so
             // consumption one byte short is treated as synced.
-            if rc.consumed() + 1 < chunk.len() {
+            if consumed + 1 < chunk.len() {
                 return Err(XzippyError::backend(
                     "corrupted LZMA2 chunk: range coder did not consume the whole chunk",
                 ));
