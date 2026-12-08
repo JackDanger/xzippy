@@ -1,9 +1,10 @@
-//! Engine-level differential gate for the fan-out adoption
-//! (study/decode-fanout-adoption.md): `decode_7z` (lazippy fan-out walks)
-//! against `decode_7z_single_bit_chain` (the pre-adoption per-bit walks) over
+//! Engine-level differential gate: `decode_7z` (xzippy's own range decoder,
+//! `src/decode/rc.rs`, study/ffi-anchor.md) and `decode_7z_lazippy_fanout`
+//! (lazippy's fan-out walks, study/decode-fanout-adoption.md) against
+//! `decode_7z_single_bit_chain` (the pre-adoption per-bit walks) over
 //! thousands of random LZMA2 streams — random lc/lp/pb, chunk sizes, payload
 //! shapes (literal-heavy, match-heavy, incompressible passthrough) — plus
-//! corrupted and truncated variants, where both arms must return the same
+//! corrupted and truncated variants, where every arm must return the same
 //! bytes or the same error.
 
 use crate::decode::{decode_7z, decode_7z_single_bit_chain};
@@ -81,10 +82,13 @@ fn both(stream: &[u8], props: &[u8], n: u64) -> (String, String) {
         Ok(v) => format!("ok:{}:{:016x}", v.len(), fnv(&v)),
         Err(e) => format!("err:{e}"),
     };
-    (
-        show(decode_7z(stream, props, n)),
-        show(decode_7z_single_bit_chain(stream, props, n)),
-    )
+    let native = show(decode_7z(stream, props, n));
+    let fan = show(crate::decode::decode_7z_lazippy_fanout(stream, props, n));
+    assert_eq!(
+        native, fan,
+        "native walks diverge from lazippy's fan-out walks"
+    );
+    (native, show(decode_7z_single_bit_chain(stream, props, n)))
 }
 
 fn fnv(v: &[u8]) -> u64 {

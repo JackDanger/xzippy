@@ -26,7 +26,9 @@
 //! instantiation: the differential tests' reference and the A/B arm of the
 //! `dec_wall` instrument (`decode::decode_7z_single_bit_chain`).
 
+use super::rc::{Walks, LIT_ROW};
 use super::window::Window;
+#[cfg(test)]
 use lazippy::range_coder::decoder::RangeDecoder;
 use lazippy::range_coder::decoder::PROB_INIT;
 
@@ -53,14 +55,6 @@ const END_MARKER_DIST: u32 = 0xFFFF_FFFF;
 /// probability range that models slot `DIST_MODEL_START + i`.
 const DIST_SPECIAL_INDEX: [usize; 10] = [0, 2, 4, 8, 12, 20, 28, 44, 60, 92];
 const DIST_SPECIAL_END: [usize; 10] = [2, 4, 8, 12, 20, 28, 44, 60, 92, 124];
-
-/// Literal row: the `0x300`-slot literal tree plus the padding the fan-out
-/// walk's last-level child loads read (and discard).
-const LIT_ROW: usize = 0x400;
-
-/// A valid 5-byte range-coder header: the placeholder parked in the caller's
-/// `RangeDecoder` while the walk runs on its frame-local copy.
-static PARKED_RC: [u8; 5] = [0; 5];
 
 /// The decoder state: probability models, the LZMA state machine, and the
 /// most-recent match distances.
@@ -229,23 +223,22 @@ impl Engine {
     /// # Errors
     /// [`XzippyError::Backend`] for distance corruption and for a chunk's
     /// end marker arriving before its declared size.
-    pub(crate) fn decode_chunk<'a, const FAN: bool, W: Window>(
+    pub(crate) fn decode_chunk<C: Walks, W: Window>(
         &mut self,
-        rc: &mut RangeDecoder<'a>,
+        rc: &mut C,
         w: &mut W,
         target_len: usize,
     ) -> XzippyResult<()> {
-        let parked = RangeDecoder::new(&PARKED_RC).expect("5-byte zero header is a valid coder");
-        let mut local = std::mem::replace(rc, parked);
-        let result = self.decode_chunk_walk::<FAN, W>(&mut local, w, target_len);
-        *rc = local;
+        let mut local = rc.take();
+        let result = self.decode_chunk_walk::<C, W>(&mut local, w, target_len);
+        rc.put(local);
         result
     }
 
     #[inline(always)]
-    fn decode_chunk_walk<const FAN: bool, W: Window>(
+    fn decode_chunk_walk<C: Walks, W: Window>(
         &mut self,
-        rc: &mut RangeDecoder,
+        rc: &mut C,
         w: &mut W,
         target_len: usize,
     ) -> XzippyResult<()> {
@@ -257,15 +250,15 @@ impl Engine {
             }
             w.ensure_room();
             let pos_state = self.pos & self.pos_mask;
-            let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
+            let bit = rc.bit(&mut self.is_match[self.state as usize][pos_state]);
             if bit == 0 {
-                self.decode_literal::<FAN, W>(rc, w);
+                self.decode_literal::<C, W>(rc, w);
             } else {
-                let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
+                let rep_bit = rc.bit(&mut self.is_rep[self.state as usize]);
                 if rep_bit == 0 {
-                    self.decode_match::<FAN, W>(rc, w, pos_state)?;
+                    self.decode_match::<C, W>(rc, w, pos_state)?;
                 } else {
-                    self.decode_rep_match::<FAN, W>(rc, w, pos_state)?;
+                    self.decode_rep_match::<C, W>(rc, w, pos_state)?;
                 }
             }
         }
@@ -273,25 +266,17 @@ impl Engine {
     }
 
     #[inline(always)]
-    fn decode_literal<const FAN: bool, W: Window>(&mut self, rc: &mut RangeDecoder, w: &mut W) {
+    fn decode_literal<C: Walks, W: Window>(&mut self, rc: &mut C, w: &mut W) {
         let sub = literal_sub_index(w.get_byte(0), self.pos, self.lp_mask, self.lc_bits);
         let in_literal_state = self.state_is_literal();
         let reps0 = self.reps[0];
         let row = &mut self.literal_probs[sub];
 
         let byte = if in_literal_state {
-            if FAN {
-                rc.decode_literal_fanout(row) as u8
-            } else {
-                ref_walk::literal(rc, row)
-            }
+            rc.literal(row) as u8
         } else {
             let match_byte = w.get_byte(reps0 as usize) as u32;
-            if FAN {
-                rc.decode_matched_literal_fanout(row, match_byte) as u8
-            } else {
-                ref_walk::matched_literal(rc, row, match_byte)
-            }
+            rc.matched_literal(row, match_byte) as u8
         };
         w.push_literal(byte);
         self.pos += 1;
@@ -299,9 +284,9 @@ impl Engine {
     }
 
     #[inline(always)]
-    fn decode_match<const FAN: bool, W: Window>(
+    fn decode_match<C: Walks, W: Window>(
         &mut self,
-        rc: &mut RangeDecoder,
+        rc: &mut C,
         w: &mut W,
         pos_state: usize,
     ) -> XzippyResult<()> {
@@ -310,14 +295,10 @@ impl Engine {
         self.reps[2] = self.reps[1];
         self.reps[1] = self.reps[0];
 
-        let len = self.len.decode::<FAN>(pos_state, rc);
+        let len = self.len.decode(pos_state, rc);
 
         let dist_state = dist_state_for(len);
-        let slot = if FAN {
-            rc.decode_tree_fanout::<DIST_SLOTS, false>(&mut self.dist_slots[dist_state])
-        } else {
-            rc.decode_bit_tree(&mut self.dist_slots[dist_state])
-        };
+        let slot = rc.tree::<DIST_SLOTS>(&mut self.dist_slots[dist_state]);
 
         let mut dist: u32;
         if (slot as usize) < DIST_MODEL_START {
@@ -328,20 +309,13 @@ impl Engine {
             let column = slot as usize - DIST_MODEL_START;
             if (slot as usize) < DIST_MODEL_END {
                 let lo = DIST_SPECIAL_INDEX[column];
-                dist += if FAN {
-                    // Footer tree of slot `4 + column` has `limit` levels:
-                    // `DIST_SPECIAL_END - DIST_SPECIAL_INDEX == 1 << limit`.
-                    rc.decode_reverse_fanout_at(&mut self.dist_special, lo, limit)
-                } else {
-                    rc.decode_reverse_bit_tree(&mut self.dist_special[lo..DIST_SPECIAL_END[column]])
-                };
+                // Footer tree of slot `4 + column` has `limit` levels:
+                // `DIST_SPECIAL_END - DIST_SPECIAL_INDEX == 1 << limit`.
+                debug_assert_eq!(DIST_SPECIAL_END[column] - lo, 1 << limit);
+                dist += rc.reverse_at(&mut self.dist_special, lo, limit);
             } else {
-                dist += rc.decode_direct_bits(limit - ALIGN_BITS as u32) << ALIGN_BITS;
-                dist += if FAN {
-                    rc.decode_tree_fanout::<{ 1 << ALIGN_BITS }, true>(&mut self.dist_align)
-                } else {
-                    rc.decode_reverse_bit_tree(&mut self.dist_align)
-                };
+                dist += rc.direct(limit - ALIGN_BITS as u32) << ALIGN_BITS;
+                dist += rc.align(&mut self.dist_align);
             }
         }
 
@@ -357,14 +331,14 @@ impl Engine {
     }
 
     #[inline(always)]
-    fn decode_rep_match<const FAN: bool, W: Window>(
+    fn decode_rep_match<C: Walks, W: Window>(
         &mut self,
-        rc: &mut RangeDecoder,
+        rc: &mut C,
         w: &mut W,
         pos_state: usize,
     ) -> XzippyResult<()> {
-        if rc.decode_bit(&mut self.is_rep0[self.state as usize]) == 0 {
-            if rc.decode_bit(&mut self.is_rep0_long[self.state as usize][pos_state]) == 0 {
+        if rc.bit(&mut self.is_rep0[self.state as usize]) == 0 {
+            if rc.bit(&mut self.is_rep0_long[self.state as usize][pos_state]) == 0 {
                 self.update_short_rep_state();
                 // A short rep is a 1-byte match at `reps[0]`.
                 w.repeat(self.reps[0] as usize, 1)
@@ -375,10 +349,10 @@ impl Engine {
         } else {
             let s = self.state as usize;
             let tmp: u32;
-            if rc.decode_bit(&mut self.is_rep1[s]) == 0 {
+            if rc.bit(&mut self.is_rep1[s]) == 0 {
                 tmp = self.reps[1];
             } else {
-                if rc.decode_bit(&mut self.is_rep2[s]) == 0 {
+                if rc.bit(&mut self.is_rep2[s]) == 0 {
                     tmp = self.reps[2];
                 } else {
                     tmp = self.reps[3];
@@ -391,7 +365,7 @@ impl Engine {
         }
 
         self.update_long_rep_state();
-        let len = self.rep_len.decode::<FAN>(pos_state, rc);
+        let len = self.rep_len.decode(pos_state, rc);
         let dist = self.reps[0];
         w.repeat(dist as usize, len as usize)
             .map_err(XzippyError::backend)?;
@@ -429,30 +403,18 @@ impl LengthCoder {
     /// Length decode, called once per match; inline so the coder stays in
     /// the frame-local registers (see [`Engine::decode_chunk`]).
     #[inline(always)]
-    fn decode<const FAN: bool>(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
-        if rc.decode_bit(&mut self.choice[0]) == 0 {
+    fn decode<C: Walks>(&mut self, pos_state: usize, rc: &mut C) -> u32 {
+        if rc.bit(&mut self.choice[0]) == 0 {
             let low = &mut self.low[pos_state];
-            let v = if FAN {
-                rc.decode_tree_fanout::<LOW_SYMBOLS, false>(low)
-            } else {
-                rc.decode_bit_tree(low)
-            };
+            let v = rc.tree::<LOW_SYMBOLS>(low);
             return v + MATCH_LEN_MIN as u32;
         }
-        if rc.decode_bit(&mut self.choice[1]) == 0 {
+        if rc.bit(&mut self.choice[1]) == 0 {
             let mid = &mut self.mid[pos_state];
-            let v = if FAN {
-                rc.decode_tree_fanout::<MID_SYMBOLS, false>(mid)
-            } else {
-                rc.decode_bit_tree(mid)
-            };
+            let v = rc.tree::<MID_SYMBOLS>(mid);
             return v + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32;
         }
-        let v = if FAN {
-            rc.decode_tree_fanout::<HIGH_SYMBOLS, false>(&mut self.high)
-        } else {
-            rc.decode_bit_tree(&mut self.high)
-        };
+        let v = rc.tree::<HIGH_SYMBOLS>(&mut self.high);
         v + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32 + MID_SYMBOLS as u32
     }
 }
@@ -479,42 +441,6 @@ fn literal_sub_index(prev: u8, pos: usize, lp_mask: usize, lc_bits: u8) -> usize
     }
     let low = (prev >> (8usize - lc_bits as usize)) as usize;
     low + ((pos & lp_mask) << lc_bits)
-}
-
-/// The pre-adoption literal walks, verbatim (one `decode_bit` per level over
-/// the row's `0x300`-slot tree): the `FAN = false` reference.
-mod ref_walk {
-    use super::{RangeDecoder, LIT_ROW};
-
-    #[inline(always)]
-    pub(super) fn literal(rc: &mut RangeDecoder, row: &mut [u16; LIT_ROW]) -> u8 {
-        let probs = &mut row[..0x300];
-        let mut symbol = 1usize;
-        while symbol < 0x100 {
-            symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol]) as usize;
-        }
-        symbol as u8
-    }
-
-    #[inline(always)]
-    pub(super) fn matched_literal(
-        rc: &mut RangeDecoder,
-        row: &mut [u16; LIT_ROW],
-        match_byte: u32,
-    ) -> u8 {
-        let probs = &mut row[..0x300];
-        let mut match_byte = match_byte;
-        let mut symbol = 1usize;
-        let mut offset: u32 = 0x100;
-        while symbol < 0x100 {
-            match_byte <<= 1;
-            let match_bit = match_byte & offset;
-            let bit = rc.decode_bit(&mut probs[(offset + match_bit + symbol as u32) as usize]);
-            symbol = (symbol << 1) | bit as usize;
-            offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
-        }
-        symbol as u8
-    }
 }
 
 fn fresh<const N: usize>() -> [u16; N] {
@@ -548,14 +474,15 @@ mod lit_sub_tests {
     }
 }
 
-/// Walk-level differential gate (the lazippy `fanout_walks_match_single_bit_chain`
-/// shape): every fan-out walk this engine calls runs against the
-/// pre-adoption per-bit walk from the same random coder state over the same
-/// random table, including streams that run past their end into the zero
-/// padding. Symbol, `range`, `code`, `consumed` and every table slot
-/// (padding included) must match.
+/// Walk-level differential gate: every walk this engine calls, through
+/// xzippy's own [`super::rc::Rc`] and lazippy's fan-out walks, against
+/// lazippy's single-bit chain (one `decode_bit` per level) from the same
+/// random coder state over the same random table, including streams that
+/// run past their end into the zero padding. Symbol, `range`, `code`,
+/// `consumed` and every table slot (padding included) must match.
 #[cfg(test)]
-mod fanout_tests {
+mod walk_tests {
+    use super::super::rc::{LazippyWalks, Rc};
     use super::*;
 
     struct Rng(u64);
@@ -573,18 +500,6 @@ mod fanout_tests {
         fn prob(&mut self) -> u16 {
             1 + self.below(2047) as u16
         }
-    }
-
-    /// Two coders in the identical random state over the same random stream.
-    fn coder_pair<'a>(rng: &mut Rng, bytes: &'a [u8]) -> (RangeDecoder<'a>, RangeDecoder<'a>) {
-        let mut a = RangeDecoder::new(bytes).unwrap();
-        let mut b = RangeDecoder::new(bytes).unwrap();
-        for _ in 0..rng.below(48) {
-            let p = rng.prob();
-            let (mut pa, mut pb) = (p, p);
-            assert_eq!(a.decode_bit(&mut pa), b.decode_bit(&mut pb));
-        }
-        (a, b)
     }
 
     fn stream(rng: &mut Rng) -> Vec<u8> {
@@ -608,83 +523,84 @@ mod fanout_tests {
         t
     }
 
-    fn same_coder(a: &RangeDecoder, b: &RangeDecoder, what: &str, case: usize) {
-        assert_eq!(a.range(), b.range(), "{what} case {case}: range");
-        assert_eq!(a.code(), b.code(), "{what} case {case}: code");
-        assert_eq!(a.consumed(), b.consumed(), "{what} case {case}: consumed");
+    /// Three coders in the identical random state: native, fan-out, chain.
+    type Trio<'a> = (Rc<'a>, LazippyWalks<'a, true>, LazippyWalks<'a, false>);
+
+    fn trio<'a>(rng: &mut Rng, bytes: &'a [u8]) -> Trio<'a> {
+        let mut n = Rc::new(bytes).unwrap();
+        let mut f = LazippyWalks::<true>(RangeDecoder::new(bytes).unwrap());
+        let mut c = LazippyWalks::<false>(RangeDecoder::new(bytes).unwrap());
+        for _ in 0..rng.below(48) {
+            let p = rng.prob();
+            let (mut a, mut b, mut d) = (p, p, p);
+            let x = n.bit(&mut a);
+            assert_eq!(x, f.bit(&mut b));
+            assert_eq!(x, c.bit(&mut d));
+        }
+        (n, f, c)
     }
 
-    fn tree_case<const N: usize, const REVERSE: bool>(rng: &mut Rng, case: usize) {
-        let bytes = stream(rng);
-        let (mut a, mut b) = coder_pair(rng, &bytes);
-        let mut ta = table::<N>(rng);
-        let mut tb = ta;
-        let sa = a.decode_tree_fanout::<N, REVERSE>(&mut ta);
-        let sb = if REVERSE {
-            b.decode_reverse_bit_tree(&mut tb)
-        } else {
-            b.decode_bit_tree(&mut tb)
-        };
-        let what = format!("tree<{N},{REVERSE}>");
-        assert_eq!(sa, sb, "{what} case {case}: symbol");
-        same_coder(&a, &b, &what, case);
-        assert_eq!(ta, tb, "{what} case {case}: probabilities");
+    fn same(t: &Trio, what: &str, case: usize) {
+        let c = (t.2 .0.range(), t.2 .0.code(), t.2 .0.consumed());
+        assert_eq!(t.0.regs(), c, "{what} case {case}: native coder");
+        let f = (t.1 .0.range(), t.1 .0.code(), t.1 .0.consumed());
+        assert_eq!(f, c, "{what} case {case}: fan-out coder");
+    }
+
+    macro_rules! check {
+        ($rng:expr, $n:expr, $what:expr, $case:expr, |$w:ident, $t:ident| $call:expr) => {{
+            let bytes = stream($rng);
+            let mut t = trio($rng, &bytes);
+            let t0 = table::<$n>($rng);
+            let (mut ta, mut tb, mut tc) = (t0, t0, t0);
+            let sa = {
+                let ($w, $t) = (&mut t.0, &mut ta);
+                $call
+            };
+            let sb = {
+                let ($w, $t) = (&mut t.1, &mut tb);
+                $call
+            };
+            let sc = {
+                let ($w, $t) = (&mut t.2, &mut tc);
+                $call
+            };
+            assert_eq!(sa, sc, "{} case {}: native symbol", $what, $case);
+            assert_eq!(sb, sc, "{} case {}: fan-out symbol", $what, $case);
+            same(&t, $what, $case);
+            assert!(ta == tc, "{} case {}: native probabilities", $what, $case);
+            assert!(tb == tc, "{} case {}: fan-out probabilities", $what, $case);
+        }};
     }
 
     const CASES: usize = 20_000;
 
     #[test]
-    fn fanout_walks_match_pre_adoption_walks() {
+    fn walks_match_single_bit_chain() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-        for case in 0..CASES {
-            // Normal literal.
-            {
-                let bytes = stream(&mut rng);
-                let (mut a, mut b) = coder_pair(&mut rng, &bytes);
-                let mut ra = table::<LIT_ROW>(&mut rng);
-                let mut rb = ra;
-                let sa = a.decode_literal_fanout(&mut ra) as u8;
-                let sb = ref_walk::literal(&mut b, &mut rb);
-                assert_eq!(sa, sb, "literal case {case}: symbol");
-                same_coder(&a, &b, "literal", case);
-                assert!(ra == rb, "literal case {case}: probabilities");
-            }
-            // Matched literal against a random match byte.
-            {
-                let bytes = stream(&mut rng);
-                let (mut a, mut b) = coder_pair(&mut rng, &bytes);
-                let mut ra = table::<LIT_ROW>(&mut rng);
-                let mut rb = ra;
-                let mb = rng.below(256) as u32;
-                let sa = a.decode_matched_literal_fanout(&mut ra, mb) as u8;
-                let sb = ref_walk::matched_literal(&mut b, &mut rb, mb);
-                assert_eq!(sa, sb, "matched case {case}: symbol (match byte {mb:#04x})");
-                same_coder(&a, &b, "matched", case);
-                assert!(ra == rb, "matched case {case}: probabilities");
-            }
-            // Length low/mid (8), length high (256), dist slot (64), align
-            // (16, reverse) — the exact instantiations the engine calls.
-            tree_case::<LOW_SYMBOLS, false>(&mut rng, case);
-            tree_case::<HIGH_SYMBOLS, false>(&mut rng, case);
-            tree_case::<DIST_SLOTS, false>(&mut rng, case);
-            tree_case::<{ 1 << ALIGN_BITS }, true>(&mut rng, case);
-            // Distance footers: all ten slots on one padded table.
-            {
-                let column = case % 10;
-                let slot = (DIST_MODEL_START + column) as u32;
-                let limit = (slot >> 1) - 1;
-                let (lo, hi) = (DIST_SPECIAL_INDEX[column], DIST_SPECIAL_END[column]);
-                assert_eq!(hi - lo, 1 << limit);
-                let bytes = stream(&mut rng);
-                let (mut a, mut b) = coder_pair(&mut rng, &bytes);
-                let mut ta = table::<256>(&mut rng);
-                let mut tb = ta;
-                let sa = a.decode_reverse_fanout_at(&mut ta, lo, limit);
-                let sb = b.decode_reverse_bit_tree(&mut tb[lo..hi]);
-                assert_eq!(sa, sb, "footer slot {slot} case {case}: symbol");
-                same_coder(&a, &b, "footer", case);
-                assert!(ta == tb, "footer slot {slot} case {case}: probabilities");
-            }
+        for k in 0..CASES {
+            check!(&mut rng, LIT_ROW, "literal", k, |w, t| w.literal(t));
+            let mb = rng.below(256) as u32;
+            check!(&mut rng, LIT_ROW, "matched", k, |w, t| w
+                .matched_literal(t, mb));
+            check!(&mut rng, LOW_SYMBOLS, "tree8", k, |w, t| w
+                .tree::<LOW_SYMBOLS>(t));
+            check!(&mut rng, HIGH_SYMBOLS, "tree256", k, |w, t| w
+                .tree::<HIGH_SYMBOLS>(t));
+            check!(&mut rng, DIST_SLOTS, "slot", k, |w, t| w
+                .tree::<DIST_SLOTS>(t));
+            check!(&mut rng, 16, "align", k, |w, t| w.align(t));
+            let column = k % 10;
+            let limit = ((DIST_MODEL_START + column) as u32 >> 1) - 1;
+            let lo = DIST_SPECIAL_INDEX[column];
+            assert_eq!(DIST_SPECIAL_END[column] - lo, 1 << limit);
+            check!(&mut rng, 256, "footer", k, |w, t| w
+                .reverse_at(t, lo, limit));
+            let n = 1 + rng.below(26) as u32;
+            check!(&mut rng, 1, "direct", k, |w, t| {
+                let _ = t;
+                w.direct(n)
+            });
         }
     }
 
@@ -693,17 +609,19 @@ mod fanout_tests {
     #[test]
     fn frame_local_coder_is_written_back() {
         let bytes = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-        let mut rc = RangeDecoder::new(&bytes).unwrap();
         let mut engine = Engine::new(93).unwrap();
         let mut out = Vec::new();
         let mut w = super::super::window::RingWindow::new(&mut out, 1 << 16);
         // Garbage input: either it decodes 64 bytes or errors on a bad
         // distance; both exits must leave the advanced coder behind.
-        let _ = engine.decode_chunk::<true, _>(&mut rc, &mut w, 64);
-        assert!(
-            rc.consumed() > 5,
-            "coder not written back: {}",
-            rc.consumed()
-        );
+        let mut rc = Rc::new(&bytes).unwrap();
+        let _ = engine.decode_chunk(&mut rc, &mut w, 64);
+        assert!(rc.regs().2 > 5, "native coder not written back");
+        let mut engine = Engine::new(93).unwrap();
+        let mut out = Vec::new();
+        let mut w = super::super::window::RingWindow::new(&mut out, 1 << 16);
+        let mut rc = LazippyWalks::<true>(RangeDecoder::new(&bytes).unwrap());
+        let _ = engine.decode_chunk(&mut rc, &mut w, 64);
+        assert!(rc.0.consumed() > 5, "fan-out coder not written back");
     }
 }
