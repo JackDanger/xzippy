@@ -27,6 +27,7 @@ wall-parity with the wrapper, still not the at-or-under-7zz both-axes flip.
 | encode backend selector (`EncodeBackend`, `XZIPPY_ENC_BACKEND`) | ✅ (wrapper / native greedy[:nice:depth] / native priced, run-time A/B; default bytes unchanged) |
 | native encode as production | ❌ not flipped — re-census vs lazippy `824729a` (lazippy#23, the fused priced parser; 30 members, medians of 3): 1m t1 priced:0 1.41× 7zz wall / 0.983× bytes, wrapper 1.39× / 0.987×, greedy 0.58× / 1.082×; 1m t4 1.77 / 0.983; 8m t1 priced 1.37× / 0.980×, wrapper 1.34× / 0.985×; 8m t4 priced 1.56 / 0.985. No native row at-or-under 7zz on both axes in a TOTAL row (`study/native-priced-rewrite-census.md`) |
 | decode output-backed window | ✅ (`src/decode/window.rs`: decode straight into the output; raw LZMA2 1.073× geomean, `7zippy t` 1.102× → 1.15× of 7zz; ring kept as `decode_7z_ring_window` A/B; `study/decode-output-window.md`) |
+| confidence audit vs the vendor floor | ✅ (`study/confidence-audit-xzippy.md`; xz 5.6.x vendored as `external/xz` + the 7-Zip encoder behind `ffi-anchor`: decode ours-under 7-Zip C 0.772× / xz 0.766×, tie-within-noise with the arm64 asm 1.007×; encode wall WE-ARE-SLOWER at matched settings with bytes ours-under 0.99×, mechanisms dispositioned) |
 | fuzz | ⬜ |
 
 **Encode backend (default):** `lzma-rust2 v0.16` (`Lzma2Writer`).
