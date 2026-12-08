@@ -284,25 +284,22 @@ impl Engine {
         // `state < 7` exactly when the previous symbol was a literal, whose
         // byte is `h.prev`; after a match / rep the walk reads the window
         // (it needs the match byte from there anyway).
+        // The state update is split by branch: each knows its state class.
         let byte = if h.state < LIT_STATES as usize {
             let sub = literal_sub_index(h.prev, h.pos, self.lp_mask, self.lc_bits);
+            // 0..=3 -> 0, 4..=6 -> state - 3.
+            h.state = h.state.saturating_sub(3);
             rc.literal(&mut self.literal_probs[sub]) as u8
         } else {
             let sub = literal_sub_index(w.get_byte(0), h.pos, self.lp_mask, self.lc_bits);
             let match_byte = w.get_byte(self.reps[0] as usize) as u32;
+            // 7..=9 -> state - 3, 10..=11 -> state - 6.
+            h.state -= if h.state < 10 { 3 } else { 6 };
             rc.matched_literal(&mut self.literal_probs[sub], match_byte) as u8
         };
         w.push_literal(byte);
         h.prev = byte;
         h.pos += 1;
-        // 0..=3 -> 0, 4..=9 -> state - 3, 10..=11 -> state - 6.
-        h.state -= if h.state <= 3 {
-            h.state
-        } else if h.state <= 9 {
-            3
-        } else {
-            6
-        };
     }
 
     #[inline(always)]
@@ -366,7 +363,7 @@ impl Engine {
             if rc.bit(&mut self.is_rep0_long[s][pos_state]) == 0 {
                 h.state = if lit { 9 } else { 11 };
                 // A short rep is a 1-byte match at `reps[0]`.
-                w.repeat(self.reps[0] as usize, 1)
+                w.short_rep(self.reps[0] as usize)
                     .map_err(XzippyError::backend)?;
                 h.pos += 1;
                 return Ok(());

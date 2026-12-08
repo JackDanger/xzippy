@@ -42,6 +42,12 @@ pub(crate) trait Window {
     /// Append a `len`-byte match from `dist` back; errors exactly when
     /// [`Dict::repeat`] does (`dist >= min(bytes since reset, size)`).
     fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()>;
+    /// A short rep: one byte from `dist` back, with [`Self::repeat`]'s
+    /// validation and errors.
+    #[inline(always)]
+    fn short_rep(&mut self, dist: usize) -> LazippyResult<()> {
+        self.repeat(dist, 1)
+    }
     /// Bytes of output produced so far.
     fn out_len(&self) -> usize;
     /// Called at every symbol boundary, before the symbol's writes. The
@@ -76,6 +82,10 @@ impl<T: Window> Window for &mut T {
     #[inline(always)]
     fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()> {
         (**self).repeat(dist, len)
+    }
+    #[inline(always)]
+    fn short_rep(&mut self, dist: usize) -> LazippyResult<()> {
+        (**self).short_rep(dist)
     }
     #[inline(always)]
     fn out_len(&self) -> usize {
@@ -374,12 +384,38 @@ impl Window for FlatCursor<'_> {
                         break;
                     }
                 }
+            } else if dist >= 7 {
+                // 8-byte blocks, exact for the same reason (each block's
+                // source ends at `dst + i + 7 - dist <= dst + i`).
+                let mut i = 0;
+                loop {
+                    core::ptr::copy_nonoverlapping(src.add(i), dst.add(i), 8);
+                    i += 8;
+                    if i >= len {
+                        break;
+                    }
+                }
             } else {
                 for i in 0..len {
                     *dst.add(i) = *src.add(i);
                 }
             }
             self.dst = dst.add(len);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn short_rep(&mut self, dist: usize) -> LazippyResult<()> {
+        let full = self.filled().min(self.size);
+        if dist >= full {
+            return Err(FlatWindow::distance_error(dist, full));
+        }
+        // Safety: `dst - 1 - dist` is in `[start, dst)` (`dist < full`); the
+        // write lands in the reserved room.
+        unsafe {
+            *self.dst = *self.dst.sub(dist + 1);
+            self.dst = self.dst.add(1);
         }
         Ok(())
     }
