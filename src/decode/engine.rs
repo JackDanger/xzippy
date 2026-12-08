@@ -270,6 +270,10 @@ impl Engine {
                 } else {
                     self.decode_rep_match::<C, W>(rc, w, pos_state, h)?;
                 }
+                // `prev` is only read while `state < 7`, and a match or rep
+                // leaves `state >= 7`: overwrite it so its old value is dead
+                // on this path and the allocator need not keep it (it spilled).
+                h.prev = 0;
             }
         }
         Ok(())
