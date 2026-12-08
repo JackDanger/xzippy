@@ -54,11 +54,26 @@ pub(crate) trait Walks: Sized {
     fn direct(&mut self, count: u32) -> u32;
     /// Bytes consumed, including the 5-byte header.
     fn consumed(&self) -> usize;
+    /// Called at every symbol boundary (see [`Rc`]'s padded mode).
+    #[inline(always)]
+    fn guard(&mut self) {}
 }
 
+/// Zero bytes a padded chunk carries past its end. Every bit normalizes at
+/// most once and reads at most one byte, and the longest symbol (a match
+/// with slot 63: 2 + 10 length + 6 slot + 26 direct + 4 align bits) is 48
+/// bits, so from a symbol start at or before the end a symbol stays inside.
+pub(crate) const CHUNK_PAD: usize = 64;
+
 /// xzippy's range decoder over one LZMA2 chunk.
+///
+/// `PADDED`: the chunk is followed in memory by [`CHUNK_PAD`] zero bytes
+/// ([`Rc::new_padded`]), so a normalization reads without a bounds check,
+/// and [`Walks::guard`] clamps the cursor to the end at each symbol start
+/// (past the end every byte reads as zero either way, so the clamp changes
+/// no decoded bit). Without it, every read is bounds-checked.
 #[derive(Clone, Copy)]
-pub(crate) struct Rc<'a> {
+pub(crate) struct Rc<'a, const PADDED: bool = false> {
     /// The chunk as raw pointers: one register fewer than slice + index
     /// for the whole chunk walk (the engine's loop is register-bound).
     /// `cur` may run past `end` (zero padding), never dereferenced there.
@@ -72,7 +87,7 @@ pub(crate) struct Rc<'a> {
 
 static PARKED: [u8; 5] = [0; 5];
 
-impl<'a> Rc<'a> {
+impl<'a, const PADDED: bool> Rc<'a, PADDED> {
     /// `(range, code, consumed)` for the differential tests.
     #[cfg(test)]
     pub(crate) fn regs(&self) -> (u32, u32, usize) {
@@ -87,7 +102,7 @@ impl<'a> Rc<'a> {
     /// Start a chunk: skip the zero byte, read the 4-byte big-endian code.
     /// `None` when the chunk is shorter than 5 bytes or its first byte is
     /// not zero (the caller maps these to lazippy's errors).
-    pub(crate) fn new(bytes: &'a [u8]) -> Option<Self> {
+    fn start(bytes: &'a [u8]) -> Option<Self> {
         if bytes.len() < 5 || bytes[0] != 0 {
             return None;
         }
@@ -100,6 +115,24 @@ impl<'a> Rc<'a> {
             code: u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]),
             _chunk: core::marker::PhantomData,
         })
+    }
+}
+
+impl<'a> Rc<'a, false> {
+    /// A bounds-checked coder over `bytes` (the walk tests' arm).
+    #[cfg(test)]
+    pub(crate) fn new(bytes: &'a [u8]) -> Option<Self> {
+        Self::start(bytes)
+    }
+}
+
+impl<'a> Rc<'a, true> {
+    /// A coder over `padded[..len]`; `padded[len..]` must be at least
+    /// [`CHUNK_PAD`] zero bytes (asserted).
+    pub(crate) fn new_padded(padded: &'a [u8], len: usize) -> Option<Self> {
+        assert!(padded.len() >= len + CHUNK_PAD);
+        debug_assert!(padded[len..].iter().all(|&b| b == 0));
+        Self::start(&padded[..len])
     }
 }
 
@@ -140,16 +173,16 @@ fn direct_step(range: &mut u32, code: &mut u32, result: &mut u32) {
 }
 
 /// The walk-local coder registers.
-struct Regs {
+struct Regs<const PADDED: bool> {
     cur: *const u8,
     end: *const u8,
     range: u32,
     code: u32,
 }
 
-impl Regs {
+impl<const PADDED: bool> Regs<PADDED> {
     #[inline(always)]
-    fn load(rc: &Rc<'_>) -> Self {
+    fn load(rc: &Rc<'_, PADDED>) -> Self {
         Self {
             cur: rc.cur,
             end: rc.end,
@@ -159,7 +192,7 @@ impl Regs {
     }
 
     #[inline(always)]
-    fn store(self, rc: &mut Rc<'_>) {
+    fn store(self, rc: &mut Rc<'_, PADDED>) {
         rc.cur = self.cur;
         rc.range = self.range;
         rc.code = self.code;
@@ -168,8 +201,10 @@ impl Regs {
     #[inline(always)]
     fn norm(&mut self) {
         if self.range < TOP {
-            // Safety: dereferenced only below `end`, inside the chunk.
-            let b = if self.cur < self.end {
+            // Safety: padded, `cur < end + CHUNK_PAD` (see `CHUNK_PAD`:
+            // `guard` holds `cur <= end` at every symbol start); otherwise
+            // dereferenced only below `end`, inside the chunk.
+            let b = if PADDED || self.cur < self.end {
                 unsafe { *self.cur }
             } else {
                 0
@@ -198,7 +233,7 @@ impl Regs {
     }
 }
 
-impl Walks for Rc<'_> {
+impl<const PADDED: bool> Walks for Rc<'_, PADDED> {
     #[inline(always)]
     fn take(&mut self) -> Self {
         *self
@@ -358,9 +393,16 @@ impl Walks for Rc<'_> {
     fn consumed(&self) -> usize {
         self.consumed_bytes()
     }
+
+    #[inline(always)]
+    fn guard(&mut self) {
+        if PADDED && self.cur > self.end {
+            self.cur = self.end;
+        }
+    }
 }
 
-impl Rc<'_> {
+impl<const PADDED: bool> Rc<'_, PADDED> {
     /// Reverse tree of `bits` levels with node `sym` at `base + sym`: the
     /// forward walk's node layout offset by `base`, so it takes the same
     /// precomputed grandchild index (bits come out least-significant first).

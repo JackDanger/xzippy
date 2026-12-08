@@ -154,3 +154,36 @@ fn fanout_decode_matches_single_bit_chain_on_random_streams() {
         "{ok_corrupt} ok / {err_corrupt} err"
     );
 }
+
+/// One LZMA2 chunk of a few packed bytes claiming a large unpacked size:
+/// the coder runs far past the chunk's end (zero padding), which the native
+/// coder serves from its padded copy behind a per-symbol guard. Every arm
+/// must agree byte for byte or on the exact error.
+#[test]
+fn coder_running_past_a_short_chunk_matches_the_chain() {
+    let mut rng = Rng(0x0BAD_C0DE_5EED_F00D);
+    for case in 0..400 {
+        let packed = 5 + rng.below(40) as usize;
+        let unpacked = 1 + rng.below(1 << 17) as usize;
+        let mut s = vec![
+            0xE0 | ((unpacked - 1) >> 16) as u8,
+            ((unpacked - 1) >> 8) as u8,
+            (unpacked - 1) as u8,
+            ((packed - 1) >> 8) as u8,
+            (packed - 1) as u8,
+            random_props(&mut rng),
+            0,
+        ];
+        for _ in 1..packed {
+            s.push(match case % 3 {
+                0 => rng.below(256) as u8,
+                1 => 0xFF,
+                _ => 0,
+            });
+        }
+        s.push(0);
+        let props = [dict_size_to_props_byte(DEFAULT_DICT_SIZE)];
+        let (a, b) = both(&s, &props, unpacked as u64);
+        assert_eq!(a, b, "case {case}: packed {packed}, unpacked {unpacked}");
+    }
+}

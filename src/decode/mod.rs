@@ -218,6 +218,10 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
     // pos-state and literal contexts read from — mirrored into the engine
     // before each chunk decodes.
     let mut window_pos = 0usize;
+    // The native coder decodes from a copy of each chunk followed by
+    // `CHUNK_PAD` zero bytes, so its reads need no bounds checks (packed
+    // chunks are at most 64 KiB; the copy is noise next to the decode).
+    let mut padded: Vec<u8> = Vec::new();
 
     while w.out_len() < out_len {
         if pos >= input.len() {
@@ -283,7 +287,10 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
             engine.set_window_pos(window_pos);
             let consumed = match WALK {
                 NATIVE => {
-                    let mut rc = match rc::Rc::new(chunk) {
+                    padded.clear();
+                    padded.extend_from_slice(chunk);
+                    padded.resize(chunk.len() + rc::CHUNK_PAD, 0);
+                    let mut rc = match rc::Rc::new_padded(&padded, chunk.len()) {
                         Some(rc) => rc,
                         // Same errors as lazippy's constructor.
                         None => {

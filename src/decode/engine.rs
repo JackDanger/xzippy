@@ -251,6 +251,7 @@ impl Engine {
         }
         while w.out_len() < target_len {
             w.ensure_room();
+            rc.guard();
             let pos_state = h.pos & self.pos_mask;
             let bit = rc.bit(&mut self.is_match[h.state][pos_state]);
             if bit == 0 {
