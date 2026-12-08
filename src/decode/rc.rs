@@ -59,10 +59,15 @@ pub(crate) trait Walks: Sized {
 /// xzippy's range decoder over one LZMA2 chunk.
 #[derive(Clone, Copy)]
 pub(crate) struct Rc<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+    /// The chunk as raw pointers: one register fewer than slice + index
+    /// for the whole chunk walk (the engine's loop is register-bound).
+    /// `cur` may run past `end` (zero padding), never dereferenced there.
+    start: *const u8,
+    cur: *const u8,
+    end: *const u8,
     range: u32,
     code: u32,
+    _chunk: core::marker::PhantomData<&'a [u8]>,
 }
 
 static PARKED: [u8; 5] = [0; 5];
@@ -71,7 +76,12 @@ impl<'a> Rc<'a> {
     /// `(range, code, consumed)` for the differential tests.
     #[cfg(test)]
     pub(crate) fn regs(&self) -> (u32, u32, usize) {
-        (self.range, self.code, self.pos)
+        (self.range, self.code, self.consumed_bytes())
+    }
+
+    #[inline(always)]
+    fn consumed_bytes(&self) -> usize {
+        self.cur as usize - self.start as usize
     }
 
     /// Start a chunk: skip the zero byte, read the 4-byte big-endian code.
@@ -81,11 +91,14 @@ impl<'a> Rc<'a> {
         if bytes.len() < 5 || bytes[0] != 0 {
             return None;
         }
+        let r = bytes.as_ptr_range();
         Some(Self {
-            bytes,
-            pos: 5,
+            start: r.start,
+            cur: r.start.wrapping_add(5),
+            end: r.end,
             range: u32::MAX,
             code: u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]),
+            _chunk: core::marker::PhantomData,
         })
     }
 }
@@ -127,27 +140,27 @@ fn direct_step(range: &mut u32, code: &mut u32, result: &mut u32) {
 }
 
 /// The walk-local coder registers.
-struct Regs<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+struct Regs {
+    cur: *const u8,
+    end: *const u8,
     range: u32,
     code: u32,
 }
 
-impl<'a> Regs<'a> {
+impl Regs {
     #[inline(always)]
-    fn load(rc: &Rc<'a>) -> Self {
+    fn load(rc: &Rc<'_>) -> Self {
         Self {
-            bytes: rc.bytes,
-            pos: rc.pos,
+            cur: rc.cur,
+            end: rc.end,
             range: rc.range,
             code: rc.code,
         }
     }
 
     #[inline(always)]
-    fn store(self, rc: &mut Rc<'a>) {
-        rc.pos = self.pos;
+    fn store(self, rc: &mut Rc<'_>) {
+        rc.cur = self.cur;
         rc.range = self.range;
         rc.code = self.code;
     }
@@ -155,8 +168,13 @@ impl<'a> Regs<'a> {
     #[inline(always)]
     fn norm(&mut self) {
         if self.range < TOP {
-            let b = self.bytes.get(self.pos).copied().unwrap_or(0);
-            self.pos += 1;
+            // Safety: dereferenced only below `end`, inside the chunk.
+            let b = if self.cur < self.end {
+                unsafe { *self.cur }
+            } else {
+                0
+            };
+            self.cur = self.cur.wrapping_add(1);
             self.code = (self.code << 8) | b as u32;
             self.range <<= 8;
         }
@@ -330,13 +348,15 @@ impl Walks for Rc<'_> {
         }
         // lazippy's shipped direct-bits path parks the cursor at the end
         // once it reads into the padding; mirror it so `consumed` agrees.
-        r.pos = r.pos.min(r.bytes.len());
+        if r.cur > r.end {
+            r.cur = r.end;
+        }
         r.store(self);
         result
     }
 
     fn consumed(&self) -> usize {
-        self.pos
+        self.consumed_bytes()
     }
 }
 

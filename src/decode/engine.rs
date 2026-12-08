@@ -86,7 +86,9 @@ pub(crate) struct Engine {
 
     len: LengthCoder,
     rep_len: LengthCoder,
-    literal_probs: Box<[[u16; LIT_ROW]]>,
+    /// A `Vec` (not a `Box`), so the walk can hold a raw pointer to the
+    /// rows across `&mut self` calls (a `Box` is retagged as unique).
+    literal_probs: Vec<[u16; LIT_ROW]>,
 }
 
 impl Engine {
@@ -131,7 +133,7 @@ impl Engine {
             dist_align: fresh(),
             len: LengthCoder::new(),
             rep_len: LengthCoder::new(),
-            literal_probs: vec![[PROB_INIT; LIT_ROW]; 1usize << (lc + lp)].into_boxed_slice(),
+            literal_probs: vec![[PROB_INIT; LIT_ROW]; 1usize << (lc + lp)],
         })
     }
 
@@ -204,7 +206,9 @@ impl Engine {
         target_len: usize,
     ) -> XzippyResult<()> {
         let mut local = rc.take();
-        let result = self.decode_chunk_walk::<C, W>(&mut local, w, target_len);
+        let mut cur = w.cursor(target_len);
+        let result = self.decode_chunk_walk(&mut local, &mut cur, target_len);
+        drop(cur);
         rc.put(local);
         result
     }
@@ -225,12 +229,10 @@ impl Engine {
             state: self.state as usize,
             pos: self.pos,
             prev: w.get_byte(0),
-            end: self.end_marker,
         };
         let r = self.walk_symbols(rc, w, target_len, &mut h);
         self.state = h.state as u8;
         self.pos = h.pos;
-        self.end_marker = h.end;
         r
     }
 
@@ -242,12 +244,12 @@ impl Engine {
         target_len: usize,
         h: &mut Hot,
     ) -> XzippyResult<()> {
+        if self.end_marker && w.out_len() < target_len {
+            return Err(XzippyError::backend(
+                "end-of-stream marker before the declared size",
+            ));
+        }
         while w.out_len() < target_len {
-            if h.end {
-                return Err(XzippyError::backend(
-                    "end-of-stream marker before the declared size",
-                ));
-            }
             w.ensure_room();
             let pos_state = h.pos & self.pos_mask;
             let bit = rc.bit(&mut self.is_match[h.state][pos_state]);
@@ -256,7 +258,15 @@ impl Engine {
             } else {
                 let rep_bit = rc.bit(&mut self.is_rep[h.state]);
                 if rep_bit == 0 {
-                    self.decode_match::<C, W>(rc, w, pos_state, h)?;
+                    if self.decode_match::<C, W>(rc, w, pos_state, h)? {
+                        self.end_marker = true;
+                        if w.out_len() < target_len {
+                            return Err(XzippyError::backend(
+                                "end-of-stream marker before the declared size",
+                            ));
+                        }
+                        break;
+                    }
                 } else {
                     self.decode_rep_match::<C, W>(rc, w, pos_state, h)?;
                 }
@@ -298,7 +308,7 @@ impl Engine {
         w: &mut W,
         pos_state: usize,
         h: &mut Hot,
-    ) -> XzippyResult<()> {
+    ) -> XzippyResult<bool> {
         h.state = if h.state < LIT_STATES as usize { 7 } else { 10 };
         self.reps[3] = self.reps[2];
         self.reps[2] = self.reps[1];
@@ -329,14 +339,13 @@ impl Engine {
         }
 
         if dist == END_MARKER_DIST {
-            h.end = true;
-            return Ok(());
+            return Ok(true);
         }
         self.reps[0] = dist;
         w.repeat(dist as usize, len as usize)
             .map_err(XzippyError::backend)?;
         h.pos += len as usize;
-        Ok(())
+        Ok(false)
     }
 
     #[inline(always)]
@@ -391,7 +400,6 @@ struct Hot {
     /// The last byte written to the window (0 before the first); only
     /// read while `state < 7` (the previous symbol was a literal).
     prev: u8,
-    end: bool,
 }
 
 // ── Length + distance models ─────────────────────────────────────────────────
@@ -452,15 +460,11 @@ fn dist_state_for(len: u32) -> usize {
 /// Literal sub-coder index: `(prev_byte >> (8 - lc)) | ((pos & lp_mask) << lc)`.
 #[inline(always)]
 fn literal_sub_index(prev: u8, pos: usize, lp_mask: usize, lc_bits: u8) -> usize {
-    if lc_bits == 0 {
-        // lc = 0 is a *header-controlled* value (legal per the LZMA2 spec);
-        // the context low term is then 0 and `prev >> 8` would be an
-        // overflow shift — real reachable UB the fuzz harness found (see
-        // fuzz/crashes in 7zippy's fuzz/container-parser).
-        return pos & lp_mask;
-    }
-    let low = (prev >> (8usize - lc_bits as usize)) as usize;
-    low + ((pos & lp_mask) << lc_bits)
+    // The walk's formula. lc = 0 is a *header-controlled* value (legal per
+    // the LZMA2 spec): the shift is done on `usize`, where `>> 8` of a byte
+    // is a plain 0 (on `u8` it would be an overflow shift, the UB the fuzz
+    // harness once found in 7zippy's fuzz/container-parser).
+    (prev as usize >> (8 - lc_bits as usize)) + ((pos & lp_mask) << lc_bits)
 }
 
 fn fresh<const N: usize>() -> [u16; N] {

@@ -170,3 +170,34 @@ After step 2 (before the matched-literal flip) the geomean was **0.984×** of th
 | decision bits branch on the compare (asm goto `cmp; b.hs`, update inside each arm, 7-Zip asm style) | +3% | +0.4% | +0.4% | +5% | NO-GO: the select shape wins on this core |
 | branch-free normalize in the literal walk (always load, shift 8 or 0) | +1% | **+17%** | **+21%** | +2% | NO-GO: the normalize branch predicts well |
 | two literal-row base pointers (opaque `base + 1`, so each child load is `ldrh [base, c, lsl #1]`) | 0% | **+41%** | **+54%** | +3% | NO-GO: LLVM can no longer prove the probability store does not alias the next loads, and serializes them |
+
+## Step 4: fewer live values in the chunk loop
+
+The decode loop is one function with everything inlined, and on aarch64 it
+is register-bound. Read from the disassembly: with a chunk-local window
+cursor the stack references in `decode_chunk` rose from 133 to 193 (the
+input pointer, the output pointer and `target` spilled), and `shape-lit`
+lost 4% (it held under `-C llvm-args=-align-loops=64`, so not layout luck).
+What shipped cuts live values instead:
+
+- the range coder walks two pointers (`cur`, `end`) instead of slice + index;
+- the output-backed window opens a per-chunk `FlatCursor` of pointers (`dst`,
+  `start`, `size`) instead of reaching through `&mut Vec` after every byte
+  store; the whole chunk plus one symbol's room is reserved when it opens,
+  so the per-symbol capacity check is gone (the walk only starts a symbol
+  while `len < target`, and one symbol writes at most `SYMBOL_ROOM`);
+- the end marker leaves the loop (no per-symbol flag test); the "too early"
+  error is decided once, with the same message and the same persisted flag.
+
+Alternating A/B vs step 3 (ms, 2 rounds × median of 5): x-ray 204.3 → 200.8,
+ooffice 96.0 → 94.9, winexe 45.4 → 44.7, shape-rep 90.9 → 90.0,
+shape-match 74.1 → 73.1; the pure-literal streams pay ~1–2% (shape-lit
+256.9 → 260.5, photo 195.9 → 200.2: the previous byte still round-trips
+through a stack slot before the row index). 115 stack references.
+
+NO-GO: hoisting `lc`/`lp_mask`/`pos_mask` into locals plus unchecked
+`is_match`/literal-row indexing on top of this (more live values again):
+no better on any stream, worse on markup/photo/shape-lit.
+
+Not the census gap: `crc32fast` runs at 23 GB/s here (hardware CRC), and
+`7zippy t` vs `7zz t` on photo have the same minor-fault and syscall profile.
