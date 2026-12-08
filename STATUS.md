@@ -2,9 +2,11 @@
 
 **Current focus:** Phase 2 decode landed: xzippy-owned native LZMA2 chunk decoding
 over the sibling lazippy crate's `RangeDecoder`/`Dict`. Encode ships two paths: the
-lzma-rust2 wrapper (production default) and a native priced-parse encoder behind the
-`native-lzma2-encode` feature (experimental: census-shape ratio 0.9799x vs 7zz, ~9x
-encode wall — retained until the priced-tier wall cost comes down).
+lzma-rust2 wrapper (production default; 0.987x sizes at 1.39-1.74x wall across the
+1m/8m × t1/t4 census cells) and a native priced lane (`XZIPPY_ENC_BACKEND=priced:0`
+/ the `native-lzma2-encode` feature): lazippy#23's fused parser puts it at 0.983x
+sizes at 1.41x census wall (0.980x / 1.37x at the 8m dict) — ratio parity reached
+wall-parity with the wrapper, still not the at-or-under-7zz both-axes flip.
 
 | Piece | Status |
 |---|---|
@@ -23,7 +25,7 @@ encode wall — retained until the priced-tier wall cost comes down).
 | chunk-parallel encode (prototype, `perf/par-encode`) | ✅ prototype (`XZIPPY_PAR_THREADS`/`XZIPPY_PAR_CHUNK` knobs; census bundle 4-CPU wall +24% vs our own route at +0.21% bundle ratio, `NOTES.md`) |
 | fragmented work queue (`perf/frag-queue`) | ✅ (`encode_7z_with_fragment_queue`: one queue over the whole call's file set, knob threads = queue workers; census-bundle A/B vs the #58-era coordinator: 4-CPU wall +57–59%, 2-CPU +33%, knob=1 within ±5%, archives byte-identical; `NOTES.md`) |
 | encode backend selector (`EncodeBackend`, `XZIPPY_ENC_BACKEND`) | ✅ (wrapper / native greedy[:nice:depth] / native priced, run-time A/B; default bytes unchanged) |
-| native encode as production | ❌ not flipped — re-census vs lazippy `1688a75` (t=1 1m): lazy greedy 0.50× 7zz wall / 1.082× bytes, priced:0 1.61× / 0.983×, wrapper 1.40× / 0.987×; 0/30 members pass both axes (`study/native-greedy-encode.md`) |
+| native encode as production | ❌ not flipped — re-census vs lazippy `824729a` (lazippy#23, the fused priced parser; 30 members, medians of 3): 1m t1 priced:0 1.41× 7zz wall / 0.983× bytes, wrapper 1.39× / 0.987×, greedy 0.58× / 1.082×; 1m t4 1.77 / 0.983; 8m t1 priced 1.37× / 0.980×, wrapper 1.34× / 0.985×; 8m t4 priced 1.56 / 0.985. No native row at-or-under 7zz on both axes in a TOTAL row (`study/native-priced-rewrite-census.md`) |
 | decode output-backed window | ✅ (`src/decode/window.rs`: decode straight into the output; raw LZMA2 1.073× geomean, `7zippy t` 1.102× → 1.15× of 7zz; ring kept as `decode_7z_ring_window` A/B; `study/decode-output-window.md`) |
 | fuzz | ⬜ |
 
@@ -36,7 +38,7 @@ routes every fragment through the named backend (composes with `XZIPPY_PAR_THREA
 `encode_7z_with_backend` is the explicit API. 30-member census receipt (aarch64, 7zz 23.01, 1m, t=1):
 wrapper 1.46× wall / 0.987× bytes, native greedy 0.90× / 1.166×, greedy 32/8 0.16× / 1.237×;
 no native tier wins both axes, so the wrapper stays the production default. Named lever:
-lazippy `mf.rs` `HASH_BITS = 11` (2,048 head slots), since fixed by lazippy#20. Re-census 2026-12-07: lazy greedy 0.50× / 1.082×, priced:0 1.61× / 0.983× → still not flipped; the tail-flip chunk-label bug it surfaced is fixed (see the study).
+lazippy `mf.rs` `HASH_BITS = 11` (2,048 head slots), since fixed by lazippy#20. Re-census 2026-12-07: lazy greedy 0.50× / 1.082×, priced:0 1.61× / 0.983× → still not flipped; the tail-flip chunk-label bug it surfaced is fixed (see the study). Re-census 2026-12-08 on the landed lazippy#23 parser rewrite (fused per-position pass + flat length-price rows, byte-identical): priced:0 1.41× / 0.983× — the census wall of the 12-07's 1.61× now ties the wrapper's (1.39×), at 0.4% fewer bytes; `study/native-priced-rewrite-census.md` carries the 1m/8m × t1/t4 cells and the not-flipped verdict.
 **Encode (parallel prototype):** `XZIPPY_PAR_THREADS` engages the chunk-parallel framing
 in `src/encode/par.rs` — fragments split at `XZIPPY_PAR_CHUNK` (default `max(4 MiB,
 2 x dict)`), encoded concurrently through the per-chunk path `encode_7z` owns, spliced
