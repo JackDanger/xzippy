@@ -1,9 +1,10 @@
-//! Per-stream decode wall: 7-Zip C, 7-Zip asm (aarch64), and xzippy.
+//! Per-stream decode wall: 7-Zip C, xz 5.6.x liblzma, 7-Zip asm (aarch64),
+//! and xzippy.
 //!
 //! `LAZIPPIER_FFI_STREAMS=<dir> cargo bench --features ffi-anchor --bench ffi_anchor -- [--reps N] [filter..]`
 //!
 //! Legs interleave per rep; each cell is the median wall. Prints a markdown
-//! table: ms per leg, then ours/c and ours/asm.
+//! table: ms per leg, then ours/<competitor> per competitor leg.
 
 #[path = "ffi/mod.rs"]
 mod ffi;
@@ -33,18 +34,28 @@ fn main() {
         .collect();
     assert!(!streams.is_empty(), "set LAZIPPIER_FFI_STREAMS");
     let legs = Leg::all();
-    let has_asm = legs.contains(&Leg::Asm);
+    // Ratio columns follow the leg order, ours last: ours/c ours/xz
+    // ours/asm [ours/fan].
+    let ratios = leg_index(&legs);
     print!("| stream | MiB |");
     for l in &legs {
         print!(" {} ms |", l.name());
     }
-    println!(" ours/c |{}", if has_asm { " ours/asm |" } else { "" });
+    let ours_i = legs.len() - 1;
+    for li in &ratios {
+        print!(" ours/{} |", leg_name(&legs, *li));
+    }
+    println!();
     print!("|---|---:|");
     for _ in &legs {
         print!("---:|");
     }
-    println!("---:|{}", if has_asm { "---:|" } else { "" });
-    let (mut lc, mut la, mut k) = (0f64, 0f64, 0f64);
+    for _ in &leg_index(&legs) {
+        print!("---:|");
+    }
+    println!();
+    // ln sums accumulate one geomean per competitor column.
+    let mut logsum: Vec<f64> = vec![0.0; ratios.len()];
     let mut buf = Vec::new();
     for s in &streams {
         let mut t: Vec<Vec<f64>> = vec![Vec::new(); legs.len()];
@@ -57,27 +68,35 @@ fn main() {
             }
         }
         let m: Vec<f64> = t.into_iter().map(median).collect();
-        let ours = m[legs.len() - 1];
+        let ours = m[ours_i];
         print!("| {} | {:.1} |", s.name, s.size as f64 / (1 << 20) as f64);
         for v in &m {
             print!(" {v:.2} |");
         }
-        print!(" {:.3} |", ours / m[0]);
-        lc += (ours / m[0]).ln();
-        if has_asm {
-            print!(" {:.3} |", ours / m[1]);
-            la += (ours / m[1]).ln();
+        for (col, li) in ratios.iter().enumerate() {
+            print!(" {:.3} |", ours / m[*li]);
+            logsum[col] += (ours / m[*li]).ln();
         }
         println!();
-        k += 1.0;
     }
     print!("| **geomean** | | ");
     for _ in &legs {
         print!(" |");
     }
-    print!(" **{:.3}** |", (lc / k).exp());
-    if has_asm {
-        print!(" **{:.3}** |", (la / k).exp());
+    for g in &logsum {
+        print!(" **{:.3}** |", (g / streams.len() as f64).exp());
     }
     println!();
+}
+
+fn leg_name(legs: &[Leg], i: usize) -> &'static str {
+    legs[i].name()
+}
+
+fn leg_index(legs: &[Leg]) -> Vec<usize> {
+    legs.iter()
+        .enumerate()
+        .filter(|(_, l)| **l != Leg::Ours && **l != Leg::Fan)
+        .map(|(i, _)| i)
+        .collect()
 }
