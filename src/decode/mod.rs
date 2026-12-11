@@ -176,10 +176,11 @@ pub fn decode_7z_lazippy_fanout(
 /// fails.
 ///
 /// ```
-/// let (props, stream) = xzippy::encode::encode_7z(b"hello lzma2 streaming", 1 << 16).unwrap();
+/// let payload = b"hello lzma2 streaming";
+/// let (props, stream) = xzippy::encode::encode_7z(payload, 1 << 16).unwrap();
 /// let mut out = Vec::new();
-/// xzippy::decode::decode_7z_streaming(&stream, &props, 22, &mut out).unwrap();
-/// assert_eq!(out, b"hello lzma2 streaming");
+/// xzippy::decode::decode_7z_streaming(&stream, &props, payload.len() as u64, &mut out).unwrap();
+/// assert_eq!(out, payload);
 /// ```
 pub fn decode_7z_streaming<W: std::io::Write>(
     input: &[u8],
