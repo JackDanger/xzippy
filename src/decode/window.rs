@@ -454,3 +454,346 @@ impl Window for FlatCursor<'_> {
         self
     }
 }
+
+/// Caller-sink window: decoded bytes land in one staging buffer whose tail
+/// is the chunk being written and whose front is the still-reachable
+/// dictionary; the consumed prefix is handed to the caller's [`Write`] at
+/// every chunk boundary ([`Window::cursor`], once per LZMA2 chunk) and at
+/// every dictionary reset. Memory is the reachable dictionary tail plus the
+/// chunk in flight — never the whole output (the flat shape above holds
+/// it; [`super::decode_7z`] keeps materialising the member).
+///
+/// Same semantics as [`FlatWindow`] byte for byte: `base` is the absolute
+/// output offset of the last dictionary reset and the readable window is
+/// `min(bytes since reset, dict_len)` — entirely inside the staging buffer
+/// (the trims leave exactly that tail; consumed prefixes only ever leave),
+/// so distance validation, zero reads before the window's first byte and
+/// every copied byte agree with the flat route (pinned by the streaming
+/// identity tests).
+pub(crate) struct StreamingWindow<'s> {
+    sink: &'s mut dyn std::io::Write,
+    /// Staging: the reachable window tail plus the chunk in flight.
+    buf: Vec<u8>,
+    dict_len: usize,
+    /// Absolute output bytes already handed to `sink`.
+    flushed: usize,
+    /// Absolute offset of the last dictionary reset.
+    base: usize,
+    /// The first sink failure, surfaced by [`Self::finish`]; while set, the
+    /// flushed prefix is dropped in place (counted, so `out_len` stays the
+    /// walk's truth) and the errors keep the run's outcome straight.
+    io_err: Option<std::io::Error>,
+}
+
+impl<'s> StreamingWindow<'s> {
+    pub(crate) fn new(sink: &'s mut dyn std::io::Write, dict_len: usize) -> Self {
+        Self {
+            sink,
+            buf: Vec::new(),
+            dict_len,
+            flushed: 0,
+            base: 0,
+            io_err: None,
+        }
+    }
+
+    /// Bytes of output produced since the last dictionary reset.
+    #[inline(always)]
+    fn filled(&self) -> usize {
+        self.flushed + self.buf.len() - self.base
+    }
+
+    /// Hand the prefix beyond `keep` staged bytes to the sink. A write
+    /// failure captures the first error; subsequent flushes drop the prefix
+    /// in place (counted as flushed, so `out_len` keeps growing truthfully)
+    /// and [`Self::finish`] surfaces the captured error first.
+    fn flush_prefix(&mut self, keep: usize) {
+        let n = self.buf.len().saturating_sub(keep);
+        if n == 0 {
+            return;
+        }
+        if self.io_err.is_none() {
+            match self.sink.write_all(&self.buf[..n]) {
+                Ok(()) => {
+                    self.flushed += n;
+                    self.buf.drain(..n);
+                    return;
+                }
+                Err(e) => self.io_err.get_or_insert(e),
+            };
+        }
+        self.flushed += n;
+        self.buf.drain(..n);
+    }
+
+    /// Hand the remaining bytes to the sink; surfaces the first write error.
+    pub(crate) fn finish(&mut self) -> std::io::Result<()> {
+        if let Some(e) = self.io_err.take() {
+            return Err(e);
+        }
+        let r = self
+            .sink
+            .write_all(&self.buf)
+            .and_then(|()| self.sink.flush());
+        let _ = core::mem::take(&mut self.buf);
+        r
+    }
+
+    fn distance_error(dist: usize, full: usize) -> LazippyError {
+        FlatWindow::distance_error(dist, full)
+    }
+}
+
+impl Window for StreamingWindow<'_> {
+    #[inline(always)]
+    fn get_byte(&self, dist: usize) -> u8 {
+        if dist >= self.buf.len() {
+            // Not staged (already flushed, or before the window's first
+            // byte): the flat shape reads 0 before the window's first
+            // byte, and no reachable read reaches past the staged tail —
+            // the cursor trims exactly to the reachable window.
+            return 0;
+        }
+        let abs = self.flushed + self.buf.len() - 1 - dist;
+        if abs >= self.base {
+            self.buf[self.buf.len() - 1 - dist]
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    fn push_literal(&mut self, byte: u8) {
+        let n = self.buf.len();
+        debug_assert!(n < self.buf.capacity());
+        // Safety: the cursor reserves the chunk plus one symbol's room and
+        // the engine opens every symbol with `ensure_room` (a literal
+        // writes one byte).
+        unsafe {
+            *self.buf.as_mut_ptr().add(n) = byte;
+            self.buf.set_len(n + 1);
+        }
+    }
+
+    #[inline(always)]
+    fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()> {
+        let full = self.filled().min(self.dict_len);
+        if dist >= full {
+            return Err(Self::distance_error(dist, full));
+        }
+        let n = self.buf.len();
+        debug_assert!(self.buf.capacity() - n >= SYMBOL_ROOM && len <= 273);
+        // Safety: as `FlatWindow::repeat` — every source read sits below
+        // `n + i` (written by this copy) and was staged or written before
+        // (`dist < full <= staged tail`); the writes land in the reserved
+        // room (`SYMBOL_ROOM` covers one match plus the block over-copy).
+        unsafe {
+            let p = self.buf.as_mut_ptr();
+            let src = p.add(n - dist - 1);
+            let dst = p.add(n);
+            if dist >= 15 {
+                let mut i = 0;
+                loop {
+                    core::ptr::copy_nonoverlapping(src.add(i), dst.add(i), 16);
+                    i += 16;
+                    if i >= len {
+                        break;
+                    }
+                }
+            } else {
+                for i in 0..len {
+                    *dst.add(i) = *src.add(i);
+                }
+            }
+            self.buf.set_len(n + len);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn out_len(&self) -> usize {
+        self.flushed + self.buf.len()
+    }
+
+    #[inline(always)]
+    fn ensure_room(&mut self) {
+        if self.buf.capacity() - self.buf.len() < SYMBOL_ROOM {
+            self.buf.reserve(SYMBOL_ROOM.max(self.buf.len() / 2) + 1);
+        }
+    }
+
+    fn reset_dict(&mut self) {
+        // A dictionary reset makes every staged byte unreachable: hand the
+        // whole tail to the sink now, then restart the epoch at the point
+        // the flush ended.
+        self.flush_prefix(0);
+        self.base = self.flushed + self.buf.len();
+    }
+
+    fn copy_slice(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    type Cur<'b>
+        = StreamingCursor<'b>
+    where
+        Self: 'b;
+    fn cursor(&mut self, target: usize) -> StreamingCursor<'_> {
+        // Flush the consumed prefix: everything but the reachable window
+        // (bytes since the last reset, capped at the dictionary size).
+        let keep = self.filled().min(self.dict_len).min(self.buf.len());
+        self.flush_prefix(keep);
+        let total = self.flushed + self.buf.len();
+        // Reserve this chunk's remaining writes plus one symbol's room so
+        // the cursor never checks capacity mid-chunk (the walk only opens
+        // a symbol while `out_len < target`, and one symbol writes at most
+        // `SYMBOL_ROOM`).
+        self.buf.reserve(target.saturating_sub(total) + SYMBOL_ROOM);
+        let ptr = self.buf.as_mut_ptr();
+        // The epoch's first *staged* byte: local index `max(base, flushed)
+        // - flushed` — the bytes between the reset and the trims are
+        // already handed over.
+        let head = self.base.max(self.flushed) - self.flushed;
+        debug_assert!(head <= self.buf.len());
+        // Safety: `head <= buf.len() <= capacity`.
+        let start = unsafe { ptr.add(head) };
+        StreamingCursor {
+            #[cfg(debug_assertions)]
+            cap_end: ptr.wrapping_add(self.buf.capacity()),
+            ptr,
+            dst: unsafe { ptr.add(self.buf.len()) },
+            start,
+            size: self.dict_len,
+            flushed_at_open: self.flushed,
+            buf: &mut self.buf,
+        }
+    }
+}
+
+/// [`StreamingWindow`] opened for one chunk, as pointers: the hot loop
+/// carries `dst`/`start`/pointer math exactly like [`FlatCursor`]'s (flushes
+/// run only at chunk boundaries, outside a cursor). The buffer's length is
+/// stale while the cursor lives and is written back when it drops. Same
+/// symbol semantics and errors as the window itself.
+pub(crate) struct StreamingCursor<'c> {
+    /// The staging buffer's allocation base.
+    ptr: *mut u8,
+    /// The current write position.
+    dst: *mut u8,
+    /// The current dictionary epoch's first staged byte.
+    start: *const u8,
+    size: usize,
+    /// Absolute bytes the window had already handed to the sink when the
+    /// cursor opened (`out_len` = `dst - ptr + flushed_at_open`).
+    flushed_at_open: usize,
+    /// The staging buffer, for the write-back on drop.
+    buf: &'c mut Vec<u8>,
+    #[cfg(debug_assertions)]
+    cap_end: *const u8,
+}
+
+impl Drop for StreamingCursor<'_> {
+    fn drop(&mut self) {
+        // Safety: `dst` lies within the reservation and every byte below it
+        // was written (literals, matches, uncompressed copies, or bytes
+        // already in the vector).
+        unsafe { self.buf.set_len(self.dst as usize - self.ptr as usize) }
+    }
+}
+
+impl StreamingCursor<'_> {
+    /// Bytes since the last dictionary reset.
+    #[inline(always)]
+    fn filled(&self) -> usize {
+        self.dst as usize - self.start as usize
+    }
+}
+
+impl Window for StreamingCursor<'_> {
+    #[inline(always)]
+    fn get_byte(&self, dist: usize) -> u8 {
+        if dist < self.filled() {
+            // Safety: `dst - 1 - dist` is in `[start, dst)`, initialized.
+            unsafe { *self.dst.sub(1 + dist) }
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    fn push_literal(&mut self, byte: u8) {
+        #[cfg(debug_assertions)]
+        debug_assert!((self.dst as *const u8) < self.cap_end);
+        // Safety: the cursor reserved the chunk plus one symbol's room.
+        unsafe {
+            *self.dst = byte;
+            self.dst = self.dst.add(1);
+        }
+    }
+
+    #[inline(always)]
+    fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()> {
+        let full = self.filled().min(self.size);
+        if dist >= full {
+            return Err(StreamingWindow::distance_error(dist, full));
+        }
+        #[cfg(debug_assertions)]
+        debug_assert!(self.cap_end as usize - self.dst as usize >= SYMBOL_ROOM && len <= 273);
+        // Safety: as the window's `repeat` — the same copy over the staging
+        // buffer, whose cursor reserved `SYMBOL_ROOM` past any symbol start.
+        unsafe {
+            let dst = self.dst;
+            let src = dst.sub(dist + 1);
+            if dist >= 15 {
+                let mut i = 0;
+                loop {
+                    core::ptr::copy_nonoverlapping(src.add(i), dst.add(i), 16);
+                    i += 16;
+                    if i >= len {
+                        break;
+                    }
+                }
+            } else {
+                for i in 0..len {
+                    *dst.add(i) = *src.add(i);
+                }
+            }
+            self.dst = dst.add(len);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn out_len(&self) -> usize {
+        self.flushed_at_open + (self.dst as usize - self.ptr as usize)
+    }
+
+    fn reset_dict(&mut self) {
+        self.start = self.dst;
+    }
+
+    fn copy_slice(&mut self, bytes: &[u8]) {
+        // Not reached inside a chunk; kept exact anyway. Safety: as `drop`.
+        unsafe { self.buf.set_len(self.dst as usize - self.ptr as usize) };
+        let head = self.start as usize - self.ptr as usize;
+        self.buf.extend_from_slice(bytes);
+        self.ptr = self.buf.as_mut_ptr();
+        // Safety: `head <= len` and the pointer is the (new) allocation base.
+        unsafe {
+            self.dst = self.ptr.add(self.buf.len());
+            self.start = self.ptr.add(head);
+        }
+        #[cfg(debug_assertions)]
+        {
+            self.cap_end = self.ptr.wrapping_add(self.buf.capacity());
+        }
+    }
+
+    type Cur<'d>
+        = &'d mut Self
+    where
+        Self: 'd;
+    fn cursor(&mut self, _target: usize) -> Self::Cur<'_> {
+        self
+    }
+}

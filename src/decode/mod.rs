@@ -157,6 +157,51 @@ pub fn decode_7z_lazippy_fanout(
     decode_with::<FANOUT, true>(input, props_bytes[0], uncompressed_size)
 }
 
+/// Streamed [`decode_7z`]: the decode walks the production chunk stream
+/// through the same engine and window semantics, but the decoded bytes go
+/// to `out` incrementally (one `write_all` per LZMA2 chunk boundary /
+/// dictionary reset), so the engine never holds the whole output — its
+/// memory stays at window scale (the readable dictionary tail plus one
+/// chunk's writes), where [`decode_7z`] materialises the member.
+///
+/// The bytes written are exactly [`decode_7z`]'s output, in order, on every
+/// input (identity pinned with the whole-Vec route on the encode fixtures,
+/// truncation shapes and error classes); a corrupt or truncated stream
+/// fails the way [`decode_7z`] reports it, and a write failure surfaces the
+/// underlying [`std::io::Error`].
+///
+/// # Errors
+/// Returns [`XzippyError::InvalidProperties`] / [`XzippyError::Backend`] on
+/// the same shapes [`decode_7z`] does, and [`XzippyError::Io`] when `out`
+/// fails.
+///
+/// ```
+/// let payload = b"hello lzma2 streaming";
+/// let (props, stream) = xzippy::encode::encode_7z(payload, 1 << 16).unwrap();
+/// let mut out = Vec::new();
+/// xzippy::decode::decode_7z_streaming(&stream, &props, payload.len() as u64, &mut out).unwrap();
+/// assert_eq!(out, payload);
+/// ```
+pub fn decode_7z_streaming<W: std::io::Write>(
+    input: &[u8],
+    props_bytes: &[u8],
+    uncompressed_size: u64,
+    out: &mut W,
+) -> XzippyResult<()> {
+    if props_bytes.len() != 1 {
+        return Err(XzippyError::Backend(format!(
+            "LZMA2 expects exactly 1 props byte, got {}",
+            props_bytes.len()
+        )));
+    }
+    let dict_len = props_byte_to_dict_size(props_bytes[0])? as usize;
+    let out_len = usize::try_from(uncompressed_size)
+        .map_err(|_| XzippyError::backend("LZMA2 uncompressed size does not fit this platform"))?;
+    let mut w = window::StreamingWindow::new(out, dict_len);
+    decode_chunk_stream::<NATIVE, _>(input, out_len, &mut w)?;
+    w.finish().map_err(XzippyError::Io)
+}
+
 /// Walk selectors for [`decode_with`]: xzippy's own range decoder (the
 /// production path), lazippy's fan-out walks, lazippy's `decode_bit` chain.
 const NATIVE: u8 = 2;
