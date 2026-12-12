@@ -50,8 +50,104 @@ via the same probes the lazippy tree's rows carried.
   default-on flip = PROBE-ONLY, not landing).
 - The candidate hooks land on the lazippy tree (already merged #43's
   E1/E2/E3 rows) — the lazippier tree's own dep = the same path rows.
-- The segment profiler: ours' native rows' shapes + the C-side
-  (the vendored `external/7zip` SDK's LZMA-C leg) — next pass.
+- **The segment attribution is now measured (S13): at the census
+  setting the scaling segment is ours' P02b parse (8.8×, 43.8% of the
+  wall) with the walk at 1.41×; the price-maintenance segment is
+  ~0.3–0.5% on BOTH engines.** The roadmap: the P02b alignment first,
+  the walk per-hop candidates second.
+
+## S13 — the un-instrumented per-segment attribution (measured 2026-12-12)
+
+The instrument-consistent baseline the earlier sections lacked: both
+engines profiled with `perf record -e cycles:u` over un-instrumented
+builds (ours = this branch's default-native release `enc_wall`, the
+counters' own 58% bump rows OFF; the C = the /tmp `lzenc26_attr` twin —
+built by the standing campaign script's flags from the vendored
+`external/7zip-2606/C`, which keeps `GetOptimum`, the price fills and
+the `Bt*_MatchFinder_GetMatches` walk as separate symbols; no runtime
+counters). Shares bucketed with the campaign classifier's regexes
+(`/tmp/class_pl.sh`, the `seg_class26.sh` scheme copied, not that
+worktree — kept untouched). Sample shares, not walls:
+
+### Window validity ledger (the load gate)
+
+| window | command (label'd) | pre → post load | verdict |
+|---|---|---|---|
+| ours dict-1m record | `taskset -c 0,1 perf record -F 1999 -e cycles:u -o /tmp/pp.data -- taskset -c 0,1 target/release/enc_wall /tmp/7zippy-corpora/silesia/nci 1048576 1 routed` | 3.07 → 2.91 | **busy-box provisional** (pre-load 0.07 over the 3.0 bound) |
+| ours 8m record ×2(back-to-back) | same cmd, `8388608`, `-o /tmp/pp.ours8m{1,2}.data` | 3.67 → 3.64 | provisional; duplicate shares agree ≤0.48 pp |
+| twin 8m record ×2 | same over `/tmp/7zdrv26/lzenc26_attr nci`, `-o /tmp/pp.twin{1,2}.data` | 3.03 → 3.73 | provisional; duplicate shares agree ≤0.55 pp |
+| twin 1m record ×2 | over `/tmp/7zdrv26/lzenc26_1m` (the twin's drv with `dictSize=1<<20`, same flags; built from the vendored tree in /tmp, not vendored), `-o /tmp/pp.twin1m{1,2}.data` | (pre 3.6-class) → 4.89 | provisional; duplicates agree ≤0.19 pp |
+
+Every wall printed inside a perf window is VOID as a wall row
+(instrument overhead); the table's absolute walls = the standing honest
+un-instrumented rows × the measured shares, each cited. The standing
+honest anchors: ours 13.69 s (S4/S5 rows + this turn's one confirm rep:
+`enc_wall nci 1048576 1 routed` → **13.6926 s**, pre/post load 2.86/2.82,
+fleet lock held); the twin's own drv print (in-window, perturbed):
+6.33/7.51 s @8m, 7.37/6.27 s @1m — its own honest wall gets its own
+quiet-gate run before any wall row lands from it.
+
+### The matched-setting table (nci, dict 1 MiB — the census cell; ours = routed native priced)
+
+| segment | ours share (× 13.69 s) | twin share (× in-window 6.27 s) | absolute ours/twin |
+|---|---:|---:|---:|
+| P01 walk (`tree_walk`+`find_matches` / `GetMatchesSpec`+`Bt*`) | **51.90% (7.10 s)** | **80.20% (5.03 s)** | **1.41×** |
+| P02b optimum-price walk (`next_symbol`+`literal/rep/len price` / `GetOptimum`) | **43.82% (5.99 s)** | **10.78% (0.68 s)** | **8.8×** |
+| P02a price-maintenance (refresh/`Fill*Prices`) | 0.48% (0.066 s) | 0.22% (0.014 s) | 4.7× (noise-class on both) |
+| P03 emit (range coder) | 1.42% (0.19 s) | 1.87% (0.12 s) | 1.6× |
+| P04 dict copy/inserts (`insert_up_to`/`MovePos`) | 0.85% (0.12 s) | 6.90% (0.43 s) | 0.27× |
+| other/drive | 1.53% | 0.03% | — (ours' carries decode-roundtrip noise) |
+
+Cross-regime check at dict 8 MiB (same member): ours walk **63.5%** /
+parse 30.4% / maint 0.34%; twin walk 84.0% / parse 7.3% / maint 0.13% /
+dict-copy 6.9% — the deeper tree RAISES both walk shares; ours' parse
+share stays ~4× the twin's in every regime.
+
+### Rows carried (the verdict, measured not read)
+
+1. **Where the 2× scales at the census setting: ours' P02b optimum-price
+   walk** — 43.8% of ours' honest wall vs the twin's 10.8%, an 8.8×
+   absolute row; the tree walk's own absolute delta is 1.41× (7.10 vs
+   5.03 s) at the SAME hop-count class (S5's 17.6 vs 18.7 hops/B).
+   ours' hop counts agree with the C's, so the band's fairest split is:
+   walk 1.41× + parse 8.8×, not one uniform 2.4×.
+2. **The "price recompute dominates" folklore is REFUTED as a segment**
+   on BOTH engines at both regimes (ours 0.34–0.48%, twin 0.13–0.24%) —
+   the maintenance refresh is noise. What dominates is the PARSE's own
+   pricing work (P02b), which is a different thing: it scales with
+   candidate/rep events, not with table refreshes. The prior rounds'
+   amortization lever (LAZIPPY_PRICE_AMORT, NO-GO) targeted the noise
+   segment — its NO-GO row stands confirmed by this reading.
+3. **The standing "ours 23 vs C 7.8 ns/hop" row is corrected in
+   context**: it divided the FULL wall by hop counts, burying the parse
+   hop-neutrally into the walk. Walk-only per-hop: ours
+   7.10 s/(17.625 hops/B × 33.554 MB) = **12.0 ns/hop** vs twin
+   5.03 s/(18.70 × 33.554 MB) = **8.0 ns/hop** (1.5×) at dict 1m; at 8m
+   dict it reads 19 vs 8.5 ns/hop (2.2×). The per-hop alignment matters
+   mostly in the big-dict regime; the matched census regime's
+   dominant residual is the parse.
+4. The candidate set these rows name (all next steps measured):
+   (a) the P02b alignment — why ours' parse does ~12× the twin's
+   absolute work on nci (the annotate rows inside `next_symbol`: the
+   candidate-loop compares + spilled-state reloads; orientation only);
+   (b) the walk per-hop alignment (the S9–S12 candidates stand).
+
+Raw perf pastes (report --no-children top rows each):
+
+```
+/tmp/pp.data            (ours 1m):  tree_walk 47.76% | next_symbol 37.20% | literal_tree_price 4.65%
+                                    | find_matches 4.14% | get_long_rep_price 1.48% | insert_up_to 0.78%
+/tmp/pp.ours8m1.data:   P01_walk 63.75  P02a 0.33  P02b 30.20  P03 1.07  P04 0.79
+/tmp/pp.ours8m2.data:   P01_walk 63.28  P02a 0.35  P02b 30.66  P03 1.22  P04 0.81
+/tmp/pp.twin1.data:     P01_walk 83.74  P02a 0.15  P02b 7.54  P03 1.64  P04 6.89
+/tmp/pp.twin2.data:     P01_walk 84.29  P02a 0.12  P02b 7.13  P03 1.49  P04 6.92
+/tmp/pp.twin1m1.data:   P01_walk 80.11  P02a 0.24  P02b 10.88  P03 1.82  P04 6.92
+/tmp/pp.twin1m2.data:   P01_walk 80.30  P02a 0.19  P02b 10.69  P03 1.91  P04 6.88
+```
+
+(twins and 8m windows: busy-box provisional per the ledger; duplicate
+share-agreement stated per row. A quiet-window re-run supersedes any
+disagreement — the standing rule.)
 
 ## S3 — the native row's DEPTH PROP probe (measured 2026-12-13)
 
