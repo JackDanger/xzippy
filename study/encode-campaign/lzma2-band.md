@@ -122,3 +122,37 @@ Rows to carry:
    ephemeral copy rows) — the per-hop wall rows' own 2.85× delta cannot
    be the walk dispatch (the hop volumes match); the measured row names
    the cache/memory-side rows.
+
+## S6 — the cycle rows (perf counters, 2026-12-13)
+
+The same nci member, ours' native route and the C's 26.06 leg, both with
+the instrument counters running (the same visit/skip/fill patch rows):
+
+| counter | ours native | C 26.06 leg (instrumented) | ours/C |
+|---|---:|---:|---:|
+| cycles | 55.23 G | 38.59 G | 1.43× |
+| L1 loads | 50.44 G | 27.36 G | 1.84× |
+| L1 misses | 195.6 M | 174.1 M | 1.12× |
+| wall (instrumented) | 22.76 s | 15.45 s | 1.47× |
+| wall (UN-instrumented) | **13.69 s** | **5.54 s** | **2.47×** |
+
+**The instrument-own-cost rows on both sides:** ours' counter bumps
+(591 M rows × ~15 ns) = ≈9 s of the 22.76 s instrumented wall; the C's
+(626 M bumps) = ≈10 s of the 15.45 s — the instrumentation's own
+overhang is the same class on both sides.
+
+**The un-instrumented pair** (the same rows: ours' own 13.69s wall vs
+the 26.06 leg's own 5.54s driver with the same jumped-in rows) reads
+**2.47×** — the band's row set reconciles with the cycles' own 1.43×
+when the instrument's own rows come off: ours' wall carries the same
+cycles+stitShape; the wall's own shape rides the rows the F5/F3-family
+analysis named (ours' P5 init ≈ 16.3 ms static + the cache rows: the
+walker's earlier rows' the band's shape).
+
+**The candidates land on OURS' own rows:** the cycle row's 1.43× gap =
+the rows this slice's own rounds measure (the maintenance rows' own
+Hz: ours 16.5e-3/B vs the C's 4.6e-3/B; the loop rows' own the walker's
+row parity) + rows this measurement bounds: ours' own per-hop rows at
+23 vs 7.8 ns/hop keep 1.43-1.47× in the instrument-consistent read; the
+2.47× un-instrumented row rides ours' own remaining parse-side shape
+(the per-lib parse's rows: ours' drive's per-chunk rows).
