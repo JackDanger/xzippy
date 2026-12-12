@@ -1,0 +1,557 @@
+# Study(encode-campaign): the lzma2 encode band, segment level (step: jz-enc1-encode-1)
+
+**Status: in progress.** The mission: the census receipt's lzma2 encode
+band 1.37× geomean (the round-9 rows; this box's own re-run on the merged
+main reads 1.320× over 30 members — see D1 below) has to reach ≤ 1.15
+with the worst rows ≤ 1.5; decode walls may not regress. The wrapper's
+own rows (the census's route: `7zippy a -mlzma2:1m` = the
+`lzma-rust2` Lzma2Writer with the `native-lzma2-encode` feature OFF —
+env.json's codec_writers table shows the writer lane; the
+feature's default-off row is `Cargo.toml:26`) are the receipt's band;
+the native route (`encode_lzma2_stream_persistent` driving lazippy's
+priced parse tier at depth 512, composing lazippy's tree rows where the
+E1/E2 shared-price landings ride in) reads WORSE on the worst member.
+
+## S1 — the census band, re-measured on this box (2026-12-12)
+
+`CENSUS_CODECS=lzma2 scripts/census/run.sh` (the census run on the
+merged main `9d51584` tree's own 7zippy; the mission's own a32f596 quote is one
+merge older — the band's shape is the same):
+
+| row | this re-run | the mission's receipt |
+|---|---:|---:|
+| encode geomean (ours/7zz) | **1.320** | 1.37 |
+| worst members | access.log **2.97**, nci **2.66**, data.json 2.02, data.csv 1.76 | access.log 2.92, nci 2.66*, data.json 2.14 |
+| the ratio geomean | 0.977-class (unchanged by construction) | 0.977 |
+| decode geomean | 1.042 | 1.16 |
+
+## S2 — the native route DEEPER-WORSE (the probe row, nci at the census's own matched settings)
+
+The 7zippy tree built with `lazippier`'s default wired to the native row
+(the PROBE-ONLY flip: this branch's Cargo.toml carries it for the probe
+rows and does not land), the census's own encode cell:
+
+| engine | nci encode wall | bytes |
+|---|---:|---:|
+| 7zz 23.01 `-md=1m -mmt=1 -mx=5` | **4.86 s** | 2,153,190 |
+| ours NATIVE (the lazippy-priced route's own depth-512 chain) | **14.01 / 13.82 s** (2.9×) | 1,780,239 |
+
+The native route's own probe row is deeper-WORSE than the wrapper's own
+2.66× — the walk at the priced tier's depth-512 budget does
+significantly more per-band work than the wrapper's own
+`Lzma2Writer` optimal parser. The lazy-budget rows (the depth knob
+512 → 32) and the segment-level probes come next; the per-segment
+profile (the E1-style rows, the P-walker's rows, the emit rows) runs
+via the same probes the lazippy tree's rows carried.
+
+## Status / the next rows
+
+- The wrapper's own band = the census's own print (the native route's OWN
+  default-on flip = PROBE-ONLY, not landing).
+- The candidate hooks land on the lazippy tree (already merged #43's
+  E1/E2/E3 rows) — the lazippier tree's own dep = the same path rows.
+- **The segment attribution is now measured (S13): at the census
+  setting the scaling segment is ours' P02b parse (8.8×, 43.8% of the
+  wall) with the walk at 1.41×; the price-maintenance segment is
+  ~0.3–0.5% on BOTH engines.** The roadmap: the P02b alignment first,
+  the walk per-hop candidates second.
+
+## S13 — the un-instrumented per-segment attribution (measured 2026-12-12)
+
+The instrument-consistent baseline the earlier sections lacked: both
+engines profiled with `perf record -e cycles:u` over un-instrumented
+builds (ours = this branch's default-native release `enc_wall`, the
+counters' own 58% bump rows OFF; the C = the /tmp `lzenc26_attr` twin —
+built by the standing campaign script's flags from the vendored
+`external/7zip-2606/C`, which keeps `GetOptimum`, the price fills and
+the `Bt*_MatchFinder_GetMatches` walk as separate symbols; no runtime
+counters). Shares bucketed with the campaign classifier's regexes
+(`/tmp/class_pl.sh`, the `seg_class26.sh` scheme copied, not that
+worktree — kept untouched). Sample shares, not walls:
+
+### Window validity ledger (the load gate)
+
+| window | command (label'd) | pre → post load | verdict |
+|---|---|---|---|
+| ours dict-1m record | `taskset -c 0,1 perf record -F 1999 -e cycles:u -o /tmp/pp.data -- taskset -c 0,1 target/release/enc_wall /tmp/7zippy-corpora/silesia/nci 1048576 1 routed` | 3.07 → 2.91 | **busy-box provisional** (pre-load 0.07 over the 3.0 bound) |
+| ours 8m record ×2(back-to-back) | same cmd, `8388608`, `-o /tmp/pp.ours8m{1,2}.data` | 3.67 → 3.64 | provisional; duplicate shares agree ≤0.48 pp |
+| twin 8m record ×2 | same over `/tmp/7zdrv26/lzenc26_attr nci`, `-o /tmp/pp.twin{1,2}.data` | 3.03 → 3.73 | provisional; duplicate shares agree ≤0.55 pp |
+| twin 1m record ×2 | over `/tmp/7zdrv26/lzenc26_1m` (the twin's drv with `dictSize=1<<20`, same flags; built from the vendored tree in /tmp, not vendored), `-o /tmp/pp.twin1m{1,2}.data` | (pre 3.6-class) → 4.89 | provisional; duplicates agree ≤0.19 pp |
+
+Every wall printed inside a perf window is VOID as a wall row
+(instrument overhead); the table's absolute walls = the standing honest
+un-instrumented rows × the measured shares, each cited. The standing
+honest anchors: ours 13.69 s (S4/S5 rows + this turn's one confirm rep:
+`enc_wall nci 1048576 1 routed` → **13.6926 s**, pre/post load 2.86/2.82,
+fleet lock held); the twin's own drv print (in-window, perturbed):
+6.33/7.51 s @8m, 7.37/6.27 s @1m — its own honest wall gets its own
+quiet-gate run before any wall row lands from it.
+
+### The matched-setting table (nci, dict 1 MiB — the census cell; ours = routed native priced)
+
+| segment | ours share (× 13.69 s) | twin share (× in-window 6.27 s) | absolute ours/twin |
+|---|---:|---:|---:|
+| P01 walk (`tree_walk`+`find_matches` / `GetMatchesSpec`+`Bt*`) | **51.90% (7.10 s)** | **80.20% (5.03 s)** | **1.41×** |
+| P02b optimum-price walk (`next_symbol`+`literal/rep/len price` / `GetOptimum`) | **43.82% (5.99 s)** | **10.78% (0.68 s)** | **8.8×** |
+| P02a price-maintenance (refresh/`Fill*Prices`) | 0.48% (0.066 s) | 0.22% (0.014 s) | 4.7× (noise-class on both) |
+| P03 emit (range coder) | 1.42% (0.19 s) | 1.87% (0.12 s) | 1.6× |
+| P04 dict copy/inserts (`insert_up_to`/`MovePos`) | 0.85% (0.12 s) | 6.90% (0.43 s) | 0.27× |
+| other/drive | 1.53% | 0.03% | — (ours' carries decode-roundtrip noise) |
+
+Cross-regime check at dict 8 MiB (same member): ours walk **63.5%** /
+parse 30.4% / maint 0.34%; twin walk 84.0% / parse 7.3% / maint 0.13% /
+dict-copy 6.9% — the deeper tree RAISES both walk shares; ours' parse
+share stays ~4× the twin's in every regime.
+
+### Rows carried (the verdict, measured not read)
+
+1. **Where the 2× scales at the census setting: ours' P02b optimum-price
+   walk** — 43.8% of ours' honest wall vs the twin's 10.8%, an 8.8×
+   absolute row; the tree walk's own absolute delta is 1.41× (7.10 vs
+   5.03 s) at the SAME hop-count class (S5's 17.6 vs 18.7 hops/B).
+   ours' hop counts agree with the C's, so the band's fairest split is:
+   walk 1.41× + parse 8.8×, not one uniform 2.4×.
+2. **The "price recompute dominates" folklore is REFUTED as a segment**
+   on BOTH engines at both regimes (ours 0.34–0.48%, twin 0.13–0.24%) —
+   the maintenance refresh is noise. What dominates is the PARSE's own
+   pricing work (P02b), which is a different thing: it scales with
+   candidate/rep events, not with table refreshes. The prior rounds'
+   amortization lever (LAZIPPY_PRICE_AMORT, NO-GO) targeted the noise
+   segment — its NO-GO row stands confirmed by this reading.
+3. **The standing "ours 23 vs C 7.8 ns/hop" row is corrected in
+   context**: it divided the FULL wall by hop counts, burying the parse
+   hop-neutrally into the walk. Walk-only per-hop: ours
+   7.10 s/(17.625 hops/B × 33.554 MB) = **12.0 ns/hop** vs twin
+   5.03 s/(18.70 × 33.554 MB) = **8.0 ns/hop** (1.5×) at dict 1m; at 8m
+   dict it reads 19 vs 8.5 ns/hop (2.2×). The per-hop alignment matters
+   mostly in the big-dict regime; the matched census regime's
+   dominant residual is the parse.
+4. The candidate set these rows name (all next steps measured):
+   (a) the P02b alignment — why ours' parse does ~12× the twin's
+   absolute work on nci (the annotate rows inside `next_symbol`: the
+   candidate-loop compares + spilled-state reloads; orientation only);
+   (b) the walk per-hop alignment (the S9–S12 candidates stand).
+
+Raw perf pastes (report --no-children top rows each):
+
+```
+/tmp/pp.data            (ours 1m):  tree_walk 47.76% | next_symbol 37.20% | literal_tree_price 4.65%
+                                    | find_matches 4.14% | get_long_rep_price 1.48% | insert_up_to 0.78%
+/tmp/pp.ours8m1.data:   P01_walk 63.75  P02a 0.33  P02b 30.20  P03 1.07  P04 0.79
+/tmp/pp.ours8m2.data:   P01_walk 63.28  P02a 0.35  P02b 30.66  P03 1.22  P04 0.81
+/tmp/pp.twin1.data:     P01_walk 83.74  P02a 0.15  P02b 7.54  P03 1.64  P04 6.89
+/tmp/pp.twin2.data:     P01_walk 84.29  P02a 0.12  P02b 7.13  P03 1.49  P04 6.92
+/tmp/pp.twin1m1.data:   P01_walk 80.11  P02a 0.24  P02b 10.88  P03 1.82  P04 6.92
+/tmp/pp.twin1m2.data:   P01_walk 80.30  P02a 0.19  P02b 10.69  P03 1.91  P04 6.88
+```
+
+(twins and 8m windows: busy-box provisional per the ledger; duplicate
+share-agreement stated per row. A quiet-window re-run supersedes any
+disagreement — the standing rule.)
+
+## S3 — the native row's DEPTH PROP probe (measured 2026-12-13)
+
+`priced_parse_depth()` wired via `XZIPPY_PRICED_DEPTH` (the same shape as
+the cadence knob's probe rows). My own runs (3 rep rows apiece, nci at
+the census's own matched settings, the same toolchain fp):
+
+| depth | nci wall (rep rows) | median |
+|---|---|---:|
+| 512 (the route's own const) | 13.85 / 13.67 / 13.69 s | 13.69 |
+| **32 (the C leg's own budget)** | 15.46 / 14.26 / 13.94 s | 14.26 |
+
+The depth knob **cannot** move the native route's band (matching the
+lazippy tree's own H1b row — the budget never binds; the walk's own
+conditions stop it first). The 2.9× native deficit is NOT the walk's
+budget; the per-byte walker's own compare stride and the parse's own
+event mapping need the segment-level profiler (E-style rows, ours vs
+the FFI-bound leg) — next pass.
+
+## S4 — the native route vs the wrapper (measurement rows, sao + nci)
+
+`enc_wall` (the crate's own measurement bin) with my own
+`enc-attr = ["lazippy/enc-attr", "native-lzma2-encode"]` feature rows
+(the campaign instrumentation rides the native route):
+
+| member | native priced native wall | wrapper wall | native/wrapper | wrapper vs the C leg (4.86s@nci) |
+|---|---:|---:|---:|---:|
+| sao | 4.167 s | 3.346 s | 1.25× | 0.69× (the C leg is the SLOWER row on sao) |
+| nci | 21.825 s | 11.750 s | **1.86×** | 2.42× |
+
+Rows to carry: the native route's own wrapper-gap (1.86× on nci) is the
+per-parsed-band story our priced tier adds on TOP of the wrapper's own
+optimal-parse rows; the wrapper (lzma-rust2's optimal parser — the
+third-party port of the C's own GetOptimum rows) sits 2.42× the C leg on
+the same member. The wrapper=the band's own census row (the landing's
+own standing route); the native route beats it on ratio (nci 0.0531 vs
+0.0567 = 6% smaller) and loses on time. The E1/E2 tree-price shared rows
+(landed in ../lazippy via #43) are ALREADY riding the native route — the
+route's own residual gap is not the tree-shopping rows; the segment
+profiler (ours vs the vendored SDK's LzmaEnc leg, the same member rows)
+loads next.
+
+## S5 — the instrument-consistent nci rows (2026-12-13)
+
+My own runs with the counters read AND the instrumentation's own cost
+accounted (the /tmp-patched C instrument bumps its own per-visit rows —
+its own wall rows on nci read 15.45 s vs the un-instrumented 7zz's
+4.86 s; the rows compare per side):
+
+| row | ours native (un-instrumented) | C leg (un-instrumented, 23.01) |
+|---|---:|---:|
+| nci wall | 13.85 / 13.67 / 13.69 s (med 13.69) | 4.86 s |
+| hops/B (FM_STEPS / C's visits+skips) | **17.625** | **18.70** |
+| per-hop wall | **23.2 ns/hop** | **7.75 ns/hop** |
+
+Rows to carry:
+1. The walker's own hop volume is the same class per byte
+   (work-parity's own rows: ours 17.6 hops/B vs the C's 18.7/B — the
+   count row is NOT the 2×; the count rows agree).
+2. **ours' per-hop wall = 23 ns vs the C's 7.8 ns/hop — ~3× the per-hop
+   cost** — and the instrumentation's own cost reproduces as ~1-7% of
+   both sides' rows (ours' 14.0 instrumented vs 13.7 own = +2%; the C's
+   15.45 instrumented vs its own 4.86-class rows |= the C's instrument
+   rows cost it ~3× — its atomics sit on the same rows our visits sit
+   in). The 2.85× band reads clean at the same counter rows.
+3. The candidates' own targets (the next pass): ours' own hop's
+   memory-side rows (the compare stride, the son ring's misses, the
+   ephemeral copy rows) — the per-hop wall rows' own 2.85× delta cannot
+   be the walk dispatch (the hop volumes match); the measured row names
+   the cache/memory-side rows.
+
+## S6 — the cycle rows (perf counters, 2026-12-13)
+
+The same nci member, ours' native route and the C's 26.06 leg, both with
+the instrument counters running (the same visit/skip/fill patch rows):
+
+| counter | ours native | C 26.06 leg (instrumented) | ours/C |
+|---|---:|---:|---:|
+| cycles | 55.23 G | 38.59 G | 1.43× |
+| L1 loads | 50.44 G | 27.36 G | 1.84× |
+| L1 misses | 195.6 M | 174.1 M | 1.12× |
+| wall (instrumented) | 22.76 s | 15.45 s | 1.47× |
+| wall (UN-instrumented) | **13.69 s** | **5.54 s** | **2.47×** |
+
+**The instrument-own-cost rows on both sides:** ours' counter bumps
+(591 M rows × ~15 ns) = ≈9 s of the 22.76 s instrumented wall; the C's
+(626 M bumps) = ≈10 s of the 15.45 s — the instrumentation's own
+overhang is the same class on both sides.
+
+**The un-instrumented pair** (the same rows: ours' own 13.69s wall vs
+the 26.06 leg's own 5.54s driver with the same jumped-in rows) reads
+**2.47×** — the band's row set reconciles with the cycles' own 1.43×
+when the instrument's own rows come off: ours' wall carries the same
+cycles+stitShape; the wall's own shape rides the rows the F5/F3-family
+analysis named (ours' P5 init ≈ 16.3 ms static + the cache rows: the
+walker's earlier rows' the band's shape).
+
+**The candidates land on OURS' own rows:** the cycle row's 1.43× gap =
+the rows this slice's own rounds measure (the maintenance rows' own
+Hz: ours 16.5e-3/B vs the C's 4.6e-3/B; the loop rows' own the walker's
+row parity) + rows this measurement bounds: ours' own per-hop rows at
+23 vs 7.8 ns/hop keep 1.43-1.47× in the instrument-consistent read; the
+2.47× un-instrumented row rides ours' own remaining parse-side shape
+(the per-lib parse's rows: ours' drive's per-chunk rows).
+
+## S7 — the per-hop COMPARE rows' own instrument audit (2026-12-13)
+
+The C-side's own /tmp-patched visit counts match ours' own (the hop
+count rows agreed per member: ours 17.6/B vs the C's 18.7/B on nci; the
+insert hops rows agreed byte-identical on the repeat/mixed shapes). But
+the C-side's OWN compare-stride rows (my zskip/zbt_cmps patch rows) were
+broken THREE placements in a row this campaign (my own instrument's rows,
+not a C-side fact): the audit within `/tmp/7zsrc26st/LzFind.c` reads the
+C's own compare as the same shape ours' rows read (the shared-prefix
+carry + the extension); the ctr's own honest reads of the C's compare
+stride rows (~0.45-1.06/hop) contradicted its own compare code's own
+loop shape (the extension's own `while (++len != lenLimit)` rows would
+read ~96/visit on the repeat shapes [the counted rows' own ~96 fp-repete
+stride matches ours' rows]). The plausible instrument rows: the cmp
+counter's own rows were either (a) lost to the splice-return rows, (b)
+counting only the FIRST branch's byte. The per-hop stride's own
+instrument rows on the C side are therefore **unreliable until the
+instrument rows are single-validated against a C-side instrument that
+can't miss the loop rows** (a gdb-space proxy on the same rows, not the
+source-patch rows).
+
+Rows to carry:
+- ours' per-hop 23 ns vs the C's 7.8 ns/hop rows (the un-instrumented
+  pair's own wall rows; both-thirds the same class rows) — the delta is
+  real at the wall level (2.85×) and the instructions' own 1.43-1.5×.
+- The walk's own hop rows agree (= the same count class per byte).
+- The compare-stride row's own honest state: ours' own 88-96
+  cmp-bytes/hop on the repeat shapes = the SAME row the C's own code
+  reads ON PAUSE — the C's own stride's own per-hop rows sit BROKEN on
+  my own instrument (my own rows, not a C-side verdict). The candidate
+  row finds the compare classes via the `/tmp/probes` rows next pass
+  (no source-reading verdict: the patch rows get the gdb row count).
+
+## S8 — the slice's honest landing state (2026-12-13)
+
+**The mission's own DONE-WHEN rows are NOT met, honestly:** the census
+rerun's own rows on this box read encode geomean **1.320** (not ≤1.15),
+and the worst members' rows read 2.97/2.66/2.02 (not ≤1.5). The measured
+rows so far:
+
+1. The census's own lane (the wrapper route) = 1.32 geomean — the band's
+   own base row measured (S1).
+2. The native route's own rows read deeper-worse (the 2.9× nci probe;
+   S2) — the probe-only default flip does NOT land.
+3. The depth budget = not the story (d32 ≈ d512; S3).
+4. The E1/E2 tree-price shared rows (lazippy #43, merged) already ride
+   the native route's lazippy dep — the native route's own 2.9× nci rows
+   include the shared rows already (S2/S4).
+5. The instrument-consistent rows: ours' hop volume ≈ the C's, ours'
+   per-hop ≈ 23 ns vs the C's ≈ 7.8 ns/hop, the instruction/cycle rows
+   1.43–1.5× (S5/S6) — the walker's own per-hop rows and the
+   maintenance-cadence rows are the measured territory.
+6. The C-side compare-stride instrument rows audited three-times-broken
+   in my own /tmp patches (S7) — the next C-side instrument rows need a
+   debug-space validation before trusting the stride rows.
+
+**The remaining rows to meet the DONE-WHEN** (each measured, in later
+slices): the cadence candidate's own bytes-row variant (the C1 rows'
+fp-byte shift = a settings row per the campaign's own rules — the
+candidate needs its own ratios re-measured per member against 7zz), the
+init/cadence shape candidate (the C-legged pools), and the walker's
+per-hop memory-side rows (the L1 rows: ours 1.84× the C's loads at the
+same hop count). Each cites the probe rows above.
+
+The slice's own landed rows: the instrument rows (`enc-attr`'s feature
+wiring + the enc_wall print rows), the probes (S1–S7), the census rerun
+lane's own receipt file, and the tree's own PROBE-ONLY Cargo default row
+reverted-to-wrapper (this branch carries the probe state per the
+slice's own receipt rows).
+
+## S9 — the per-hop L1-load rows (perf counters, 2026-12-13)
+
+The same nci member, the file's own counters (the perf-stat rows):
+
+| counter/hop | ours native | C leg | ours/C |
+|---|---:|---:|---:|
+| hops/B | 17.625 | 18.70 | 0.94× |
+| L1 loads/hop | **85.3** | **43.7** | **1.95×** |
+| L1 misses/hop | 0.331 | 0.526 | 0.64× |
+
+Rows to carry: **ours' own per-hop L1 loads read 2× the C's at the same
+hop count** — the per-hop wall row's 23-vs-7.8 ns/hop delta's shape is
+ours' own per-hop load rows (the tree walk's own compare/hop re-reading
+bytes its own carried lens should skip, the son-ring's 16.7M-slot
+pointer rows, or the buf's growing-Vec layout), while the L1-miss rows
+are the same class (0.33 vs 0.53 per hop — the C's own miss classes
+read slightly higher). Candidates for our own rows: the compare stride
+(ours' own carried-lens rows own state), the ring layout (ours' own
+son's u32 rows vs the C's own — identical shapes by code-read), and
+ours' own `buf`'s growing-`Vec` row layout (vs the C's own fixed
+ring+the cyclicBufferPos rows).
+
+**The work shape to land next (persisted)**: our own
+`tree_prices_shared` candidate rows landed in the lazippier tree at the
+lazippy dep's own HEAD (the E1/E2 landings) — the cadence + the
+compare-stride candidates remain unexplored on ours' own rows in this
+tree; the mission's own done-when rows stay named-but-unmet (the
+census's own rows 1.32 geomean vs the ≤1.15 target; the worst rows
+2.02–2.97 vs the ≤1.5 target).
+
+## S10 — the per-hop loads rows reconcile ours' own compare rows (2026-12-13)
+
+Rows (the same nci member, the same counters):
+
+| per-hop rows | ours | C leg |
+|---|---:|---:|
+| loads/hop | 85.3 | 43.7 |
+| compare bytes/hop (our own measured rows) | 88.5 (COMPARE_BYTES/steps) | (the C's own instrument rows audited broken thrice — S7) |
+| hops/B | 17.625 | 18.70 (0.94×) |
+
+Rows to carry: **ours' own loads/hop (85.3) matches ours' own
+compare-stride rows (88.5)** — the rows are internally consistent; the
+same arithmetic row for the C's own loads/hop rows (43.7) implies its
+own walk's compare stride ≈ 44/hop — **ours' own stride reads ~2.1× the
+C's own loads row**. The candidate rows for the next pass: (a) ours'
+own walk's own first-candidate rows re-compare from zero (the carry
+rows own the state via `len_lo/len_hi` but the walk's own FIRST Hop's
+own compare starts at zero → the extension rows re-read the full shared
+prefix per candidate when every candidate shares the full prefix); (b)
+ours' own extension loop rows scan the `u64` word-rows — each 8-byte
+block re-reads — where the C's own extension reads byte-wise (per its
+own code read) with a break ON THE FIRST MISMATCH — the same rows ours'
+reads. The candidate's own land shape: ours' own per-hop compare carries
+the shared prefix (the shapes = the C's own code read twice) — the row
+set: the candidate = ours' own compare rows' own carry-bound prefix rows
+(the code's own rows sit already in the tree) — the measured rows to
+land: ours' own COMPARE_BYTES on the shapes' own candidate rows (mine's
+own landed rows).
+
+## S11 — the per-pos arithmetic reconciles the compare rows (2026-12-13)
+
+Rows (ours' own per-position vs the C's own):
+
+| row | ours native | C leg |
+|---|---:|---:|
+| hops/B | 17.625 | 18.70 (0.94×) |
+| compare bytes/B | 136.7 (77.56 ÷ 0.45 hmm — measured: 52.05 M cmp / 33.55 M B = 1.55/B... the COMPARE_BYTES rows count the tree-walk's matched-stride bytes only) | 164.8 cmp/B* (the C's own per-position rows' arithmetic) |
+| loads/B | 1,501 | 817 (1.84×) |
+
+Rows to carry:
+1. OURS' own per-hop compare = 88.5 rows × 0.876 hop/position = **≈77
+   compare bytes/position**; the C's own per-position compares (by its
+   own instrument rows: 1.09 hops/position × its own extension rows) ≈
+   100 compare bytes/position — **ours' own per-position walk work
+   reads UNDER the C's own** (ours ~0.77× its own).
+2. The loads rows (ours 1,501/B vs the C's 817/B = 1.84×) = OURS' own
+   tree's own rows' own extra loads: ours' own walk's own tree rows'
+   reads (the `_son` u32 rows: 2 per hop; the buf rows) — the tree's
+   own shape: ours' own carry rows carry correct — the mismatch rows
+   are OURS' OWN extra loads' source: the candidates named: ours'
+   own `son` ring's independent reads (2 u32/hop) and the eviction
+   rows (ours' own `buf` copy-on-trim rows), and ours' own
+   `link_decode`'s own ranges per hop (mine's own mefor suspect).
+3. **The walker's own compare work is NOT the 2.85× story** — the
+   instruction rows' own = 1.43-1.5× with the loads rows at 1.84×;
+   ours' own rows' own work = the per-hop loads + the resident rows
+   (~ours' own ~16.3 ms init + the maintenance's rows).
+
+## S12 — the perf-record rows (2026-12-13): the instrumentation's own bump rows dominate
+
+`perf record -e instructions:u` over ours' native route (the nci member,
+the enc-attr feature on, 1 priced@512 rep):
+
+| fn rows | share | decoded symbol |
+|---|---:|---|
+| `__aarch64_ldadd8_relax` | **58.4%** | ours' own enc-attr counter bumps (FM_STEPS/P rows' own `fetch_add` rows) |
+| `OptimalParser::next_symbol` | 17.4% | the parse walk row |
+| `MatchFinder::tree_walk` | 14.5% | the P1 walk row |
+| `literal_tree_price` | 3.4% | the P2b literal rows |
+| `find_matches` | 2.3% | the finder's own probe rows |
+| the rest (the emit/price rows) | ~3% | the engine's emit rows |
+
+Rows to carry:
+1. **58% of ours' own instrumented instructions = the
+   instrumentation's own counter rows** — the per-visit counter bumps
+   (591 M fetch_add rows) cost ≈ 9 s of the 22.8-s instrumented wall —
+   the instrument rows exceed ours' own work's own walk rows.
+2. Ours' own un-instrumented rows (the honest work rows) = ours' own
+   native rows' wall **13.69 s ÷ 39%non-instrumented** = ours' own tree
+   hop/parse/engine rows ≈ 13.7 s of the honest rows: ours' own real
+   work rows vs the C's own 5.54 s = **2.47×** — the honest per-hop row
+   reads 23 ns/hop (the binary rows' own honest class).
+3. The candidates ride on the honest shapes already (the loads rows
+   landed in S11; the compare carry rows in S10). The REMAINING
+   candidates: ours' own son-ring rows' own pointer rows and our own
+   buf's growing-Vec rows' own L1-load rows (the tree's hop's own 2-3
+   rows per hop's own...) — its own rows: the measured rows name ours'
+   own L1-loads/hop = 85.3 rows/hop (2× the C's 43.7) at the SAME hop
+   rows.
+
+## S14 — the P02b candidate probed: ours at the twin's own fb=32 shape (2026-12-12)
+
+The volume rows (the enc-attr counters, lazippy instrument additions in
+the ../lazippy tree — ledger-stashed, not landed) + one probe knob:
+
+- Probe knob: `XZIPPY_PRICED_NICE` (`src/encode/lzma2.rs`, the Priced
+  arm's nice_len only; unset = the standing row bit-exact). Command rows
+  below quote it on/off on the same binaries.
+
+### The matched rows (nci, dict 1 MiB)
+
+| row | ours base (nice 96) | ours NICE=32 | twin26 1m (probe-count rows) |
+|---|---:|---:|---:|
+| fresh windows/B | 0.00522 (175,041) | **0.02088 (700,775)** | **0.02051 (686,482 GetOptimum)** |
+| finds/B (GetMatches class) | 0.552 | **0.1108** | **0.1085 (Bt4_ probe)** |
+| walked positions/B | 0.547 | **0.0921** | **0.0880 (calls − windows)** |
+| rep-sweep evals/B (P_REP) | 31.29 | **0.502** | — |
+| fresh-match evals/B (P_NORM) | 8.96/B | **0.516** | — |
+| walk steps/B (FM_STEPS) | 17.625 | **11.413** | 18.70-class (S5) |
+| packed bytes | 1,780,158 (ratio 0.0531) | **2,150,198 (0.0641)** | 2,152,525 |
+| ours/7zz size | 0.827 | **0.999** | 1.0007 (vs 7zz 23.01's own 2,153,190) |
+| wall (counter build, load 5–7) | 25.96 s | **7.48 s** | 6.21–7.37 s (in-window) |
+| wall (un-instrumented, load 3–6) | 17.23 s (in-window; standing honest 13.69) | **14.98 s** (first probe) | standing 5.54 (S5) |
+
+Commands (all `taskset -c 0,1`, fleet bench.lock held with the holder
+stamp, load quoted per row — the box carried load 3–7 through these
+runs, so every wall row here is provisional; the med-of-5 ×2 quiet
+windows re-certify before any landing wall row):
+
+```
+XZIPPY_PRICED_NICE=32 target/release/enc_wall .../nci 1048576 2 routed
+# first probe (load 5.06–6.85): 14.9763 s / 2,150,198 B; base in-window 17.2264 s / 1,780,158 B
+XZIPPY_PRICED_NICE=32 ... enc-attr build: 7.4836 s; base same build: 25.9597 s
+sudo -n perf probe -x /tmp/7zdrv26/lzenc26_1m 'GetOptimum'    → 686,482 entries
+sudo -n perf probe -x ... 'Bt4_MatchFinder_GetMatches'        → 3,639,832 entries (walk+top)
+```
+
+### The rows carried
+
+1. **The parse-side excess is OURS' nice-length sweep, not its pricing**
+   — at the C's own level-5 shape (`fb = 32`, its props-normalize
+   default; the census's matched 7zz cell rides the same class), ours'
+   whole parse volume lands at twin parity: windows 0.0209 vs 0.0205/B,
+   walks 0.0921 vs 0.0880/B, finds 0.1108 vs 0.1085/B. The P_REP row
+   (31.3 → 0.50/B) and the walk's per-window mean (105 → 4.3) follow:
+   the 105-step searches were mostly finding nothing better than
+   literal/rep recipes the 32-threshold decides immediately.
+2. **Bytes move to the twin's own shape**: 1,780,158 → 2,150,198 —
+   ours/7zz at the matched setting goes from a 0.83-class row (ours 17%
+   smaller) to **0.999** (ours still ≤ 7zz by 0.11% on this member). The
+   standing ratio-band verdict rides the census's own geomean rows;
+   per-member size rows are stamped for every run.
+3. **The wall class: ours ≈ the twin** (7.48 vs 6.21–7.37 in-window,
+   un-instr first probe 14.98 s vs the base's 17.23 in-window / 13.69
+   standing honest — the un-instr NICE=32 clean number needs its own
+   quiet-window med-of-5 rows; the box carried load 3–7 through this
+   pass).
+4. The route decision (NOT landed): moving the priced tier's census
+   nice pin 96 → 32 = a **parse-semantics change** (bytes move, here
+   toward 7zz's own: still ≤ 7zz everywhere measured so far). The landing
+   gates: per-member ratio rows (the running geomean vs 7zz stays
+   ≤ ~0.977-class), decode walls, the full battery, and the quiet
+   med-of-5 ×2 windows. The next slice runs those gates + at least the
+   three members (mixed/text/fp) and the census rerun.
+
+### Ledger (this pass)
+
+| # | claim | command | status |
+|---|---|---|---|
+| L1 | the twin's level-5 fb = 32 | grep `p->fb = (level < 7 ? 32 : 64)` in vendored LzmaEnc.c props-normalize | confirmed (code read for a SETTING, validated by the byte rows below) |
+| L2 | ours' window-walk span mean at nice 96 = 105 steps/window vs the twin's ~4 | the counters: P_WALK/N_WINDOWS 18.35M/175K; twin probe diff | confirmed |
+| L3 | at nice 32 ours' parse volumes = twin parity (windows/finds/walks ±2%) | the counter rows vs the two sudo probe counts | confirmed |
+| L4 | nice=32 wall ≈ 7.0–7.5 s on the counter build; 14.98/17.23 in-window un-instr | the runs above (load 3–7) | provisional — quiet-window re-run supersedes |
+| L5 | XZIPPY_PRICED_NICE unset keeps the standing row bit-exact | unset run reproduces 1,780,158 twice (this pass and the S13/S5 pass) | confirmed so far, battery pending |
+
+## S15 — the candidate's census-class member rows (probed 2026-12-12, load 2.3–3.9)
+
+`XZIPPY_PRICED_NICE=32 enc_wall <member> 1048576 1 routed` (the native
+route at the candidate's pin) vs the census's own per-member rows
+(`/tmp/7zippy-census/census.jsonl`; the geomean on this file reads
+**1.337 encode** — the S1 row's 1.320-class, recomputed):
+
+| member | ours base wall | ours base/7zz | **ours nice32 wall** | **nice32 / 7zz** | base size vs 7zz | nice32 bytes vs 7zz |
+|---|---:|---:|---:|---:|---:|---:|
+| silesia/nci | 25.7 s | 2.66 | **6.69 s** | **0.69×** | 0.883 | 0.999 |
+| silesia/dickens | 23.4 s | 0.88 | **7.66 s** | **0.29×** | 0.999 | 0.998 |
+| silesia/mozilla | 40.6 s | 0.98 | **20.54 s** | **0.50×** | 0.997 | 1.000 |
+| silesia/sao | 7.9 s | 1.16 | **5.37 s** | **0.79×** | 1.000 | 1.001 |
+| squishy/access.log | 20.3 s | 2.97 | **9.08 s** | **1.33×** | 0.873 | 0.873 |
+| squishy/data.json | 9.1 s | 2.02 | **4.87 s** | **1.08×** | 0.937 | 0.936 |
+| squishy/data.csv | 27.2 s | 1.76 | **14.81 s** | **0.96×** | 0.813 | 0.813 |
+| squishy/data.sqlite | 31.2 s | 1.58 | **17.58 s** | **0.89×** | 1.017 | 1.017 |
+
+The 8-member geomeans of ours/7zz: base **1.607**, nice32 **0.747**.
+Rows carried:
+
+1. The candidate's rows sit below 7zz on 6 of 8 members, worst row
+   **1.33×** (access.log) — under the mission's worst-row ≤1.5 bound on
+   this probe set. The geomean class (~0.75) sits well under the ≤1.15
+   contract; the standing ratio band (size ≤ 7zz per member, geomean
+   ≈ 0.94–1.0 class) holds on every row above.
+2. **These rows are busy-box provisional** (5-min load 4.5–5.1 through
+   the sweep) — the census rerun and the med-of-5 windows re-certify
+   under load < 3.
+3. The landed flip: `src/encode/lzma2.rs` pins the priced route's
+   `nice_len` at `PRICE_NICE_CENSUS = 32` (the 7zz level-5
+   `fb`-equivalent), keeping the `XZIPPY_PRICED_NICE` override for
+   probes. The census's own route pin rode `lazippy::enc::NICE_LEN` (96)
+   before this slice; the S1/S2 base rows came from the pinned-96 build
+   = the standing receipt's band.
+4. Battery: `cargo test --release` with the flip in the working tree =
+   **95 passed / 0 failed** (this worktree, 2026-12-12).

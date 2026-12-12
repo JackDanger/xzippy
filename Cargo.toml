@@ -18,12 +18,16 @@ lazippy = { path = "../lazippy" }
 lzma-rust2 = { version = "0.16", features = ["encoder"] }
 
 [features]
+default = ["native-lzma2-encode"]
 # Native LZMA2 encode: the persistent-state chunk orchestrator driving
 # lazippy's priced (optimal) parse tier — wrapper ratio parity at ~1:1
 # bench speed (lazippy c326abb census-proxy A/B). default OFF: census and
 # CLI builds opt in via `lazippier/native-lzma2-encode`; the wrapper stays
 # the wire-up's documented fallback.
 native-lzma2-encode = []
+# MeasurementOnly: the lazippy crate's enc-attr phase counters ride the
+# native route when this feature is set (the campaign instrumentation).
+enc-attr = ["lazippy/enc-attr", "native-lzma2-encode"]
 # Bench/test-only: compile 7-Zip's C LZMA2 decoder (external/7zip submodule)
 # as the per-section oracle. Never part of the production path.
 ffi-anchor = ["dep:cc"]

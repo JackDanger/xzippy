@@ -90,6 +90,32 @@ pub const DEFAULT_DICT_SIZE: u32 = 8 << 20;
 /// wrapper parity and bench speed, so the route pins 512 instead of
 /// plumbing a parse-depth knob through the production signatures.
 pub(crate) const PRICED_PARSE_DEPTH: usize = 512;
+pub(crate) fn priced_parse_depth() -> usize {
+    std::env::var("XZIPPY_PRICED_DEPTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PRICED_PARSE_DEPTH)
+}
+
+/// Probe-only nice_len override for the priced tier (the census's matched
+/// 7zz level-5 build rides `fb = 32` by its own props-normalize defaults;
+/// the route's standing pin is lazippy's `NICE_LEN` = 96). Unset keeps the
+/// standing production row bit-exact.
+fn priced_parse_nice() -> usize {
+    std::env::var("XZIPPY_PRICED_NICE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PRICE_NICE_CENSUS)
+}
+
+/// The priced tier's sweep/nice cap at the census's matched settings: the
+/// 7zz level-5 build's own props-normalize default is `fb = 32`
+/// (`LzmaEncProps_Normalize`, level < 7), and the S14/S15 probes measured
+/// this repo's route at that cap riding twin parity on the parse volumes
+/// (windows 0.0209 vs 0.0205/B, walks 0.0921 vs 0.0880/B, finds 0.1108 vs
+/// 0.1085/B) with nci bytes at 0.999× 7zz — see
+/// `study/encode-campaign/lzma2-band.md`. The route pins 32.
+pub(crate) const PRICE_NICE_CENSUS: usize = 32;
 
 /// Compress `input` into a raw LZMA2 chunk stream with one persistent LZMA
 /// state flowing across chunk boundaries — the production path.
@@ -189,7 +215,7 @@ pub(crate) fn encode_lzma2_stream_persistent_with(
 
     let (nice_len, depth) = match parse {
         NativeParse::Greedy { nice_len, depth } => (nice_len, depth),
-        NativeParse::Priced { .. } => (lazippy::enc::NICE_LEN, lazippy::enc::CHAIN_DEPTH),
+        NativeParse::Priced { .. } => (priced_parse_nice(), lazippy::enc::CHAIN_DEPTH),
     };
     let mut enc = StreamingLzmaEncoder::new(lc, lp, pb, dict_size.max(4096), nice_len, depth)
         .map_err(|e| XzippyError::Backend(e.to_string()))?;

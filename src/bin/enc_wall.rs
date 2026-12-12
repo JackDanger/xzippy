@@ -79,4 +79,6 @@ fn main() {
             input.len() as f64 / med / (1 << 20) as f64,
         );
     }
+    #[cfg(feature = "enc-attr")]
+    lazippy::enc::attr::print("enc_wall", input.len() as usize);
 }
