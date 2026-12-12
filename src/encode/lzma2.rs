@@ -105,8 +105,17 @@ fn priced_parse_nice() -> usize {
     std::env::var("XZIPPY_PRICED_NICE")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(lazippy::enc::NICE_LEN)
+        .unwrap_or(PRICE_NICE_CENSUS)
 }
+
+/// The priced tier's sweep/nice cap at the census's matched settings: the
+/// 7zz level-5 build's own props-normalize default is `fb = 32`
+/// (`LzmaEncProps_Normalize`, level < 7), and the S14/S15 probes measured
+/// this repo's route at that cap riding twin parity on the parse volumes
+/// (windows 0.0209 vs 0.0205/B, walks 0.0921 vs 0.0880/B, finds 0.1108 vs
+/// 0.1085/B) with nci bytes at 0.999× 7zz — see
+/// `study/encode-campaign/lzma2-band.md`. The route pins 32.
+pub(crate) const PRICE_NICE_CENSUS: usize = 32;
 
 /// Compress `input` into a raw LZMA2 chunk stream with one persistent LZMA
 /// state flowing across chunk boundaries — the production path.

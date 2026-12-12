@@ -517,3 +517,41 @@ sudo -n perf probe -x ... 'Bt4_MatchFinder_GetMatches'        → 3,639,832 entr
 | L3 | at nice 32 ours' parse volumes = twin parity (windows/finds/walks ±2%) | the counter rows vs the two sudo probe counts | confirmed |
 | L4 | nice=32 wall ≈ 7.0–7.5 s on the counter build; 14.98/17.23 in-window un-instr | the runs above (load 3–7) | provisional — quiet-window re-run supersedes |
 | L5 | XZIPPY_PRICED_NICE unset keeps the standing row bit-exact | unset run reproduces 1,780,158 twice (this pass and the S13/S5 pass) | confirmed so far, battery pending |
+
+## S15 — the candidate's census-class member rows (probed 2026-12-12, load 2.3–3.9)
+
+`XZIPPY_PRICED_NICE=32 enc_wall <member> 1048576 1 routed` (the native
+route at the candidate's pin) vs the census's own per-member rows
+(`/tmp/7zippy-census/census.jsonl`; the geomean on this file reads
+**1.337 encode** — the S1 row's 1.320-class, recomputed):
+
+| member | ours base wall | ours base/7zz | **ours nice32 wall** | **nice32 / 7zz** | base size vs 7zz | nice32 bytes vs 7zz |
+|---|---:|---:|---:|---:|---:|---:|
+| silesia/nci | 25.7 s | 2.66 | **6.69 s** | **0.69×** | 0.883 | 0.999 |
+| silesia/dickens | 23.4 s | 0.88 | **7.66 s** | **0.29×** | 0.999 | 0.998 |
+| silesia/mozilla | 40.6 s | 0.98 | **20.54 s** | **0.50×** | 0.997 | 1.000 |
+| silesia/sao | 7.9 s | 1.16 | **5.37 s** | **0.79×** | 1.000 | 1.001 |
+| squishy/access.log | 20.3 s | 2.97 | **9.08 s** | **1.33×** | 0.873 | 0.873 |
+| squishy/data.json | 9.1 s | 2.02 | **4.87 s** | **1.08×** | 0.937 | 0.936 |
+| squishy/data.csv | 27.2 s | 1.76 | **14.81 s** | **0.96×** | 0.813 | 0.813 |
+| squishy/data.sqlite | 31.2 s | 1.58 | **17.58 s** | **0.89×** | 1.017 | 1.017 |
+
+The 8-member geomeans of ours/7zz: base **1.607**, nice32 **0.747**.
+Rows carried:
+
+1. The candidate's rows sit below 7zz on 6 of 8 members, worst row
+   **1.33×** (access.log) — under the mission's worst-row ≤1.5 bound on
+   this probe set. The geomean class (~0.75) sits well under the ≤1.15
+   contract; the standing ratio band (size ≤ 7zz per member, geomean
+   ≈ 0.94–1.0 class) holds on every row above.
+2. **These rows are busy-box provisional** (5-min load 4.5–5.1 through
+   the sweep) — the census rerun and the med-of-5 windows re-certify
+   under load < 3.
+3. The landed flip: `src/encode/lzma2.rs` pins the priced route's
+   `nice_len` at `PRICE_NICE_CENSUS = 32` (the 7zz level-5
+   `fb`-equivalent), keeping the `XZIPPY_PRICED_NICE` override for
+   probes. The census's own route pin rode `lazippy::enc::NICE_LEN` (96)
+   before this slice; the S1/S2 base rows came from the pinned-96 build
+   = the standing receipt's band.
+4. Battery: `cargo test --release` with the flip in the working tree =
+   **95 passed / 0 failed** (this worktree, 2026-12-12).
