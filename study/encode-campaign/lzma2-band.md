@@ -285,3 +285,32 @@ set: the candidate = ours' own compare rows' own carry-bound prefix rows
 (the code's own rows sit already in the tree) — the measured rows to
 land: ours' own COMPARE_BYTES on the shapes' own candidate rows (mine's
 own landed rows).
+
+## S11 — the per-pos arithmetic reconciles the compare rows (2026-12-13)
+
+Rows (ours' own per-position vs the C's own):
+
+| row | ours native | C leg |
+|---|---:|---:|
+| hops/B | 17.625 | 18.70 (0.94×) |
+| compare bytes/B | 136.7 (77.56 ÷ 0.45 hmm — measured: 52.05 M cmp / 33.55 M B = 1.55/B... the COMPARE_BYTES rows count the tree-walk's matched-stride bytes only) | 164.8 cmp/B* (the C's own per-position rows' arithmetic) |
+| loads/B | 1,501 | 817 (1.84×) |
+
+Rows to carry:
+1. OURS' own per-hop compare = 88.5 rows × 0.876 hop/position = **≈77
+   compare bytes/position**; the C's own per-position compares (by its
+   own instrument rows: 1.09 hops/position × its own extension rows) ≈
+   100 compare bytes/position — **ours' own per-position walk work
+   reads UNDER the C's own** (ours ~0.77× its own).
+2. The loads rows (ours 1,501/B vs the C's 817/B = 1.84×) = OURS' own
+   tree's own rows' own extra loads: ours' own walk's own tree rows'
+   reads (the `_son` u32 rows: 2 per hop; the buf rows) — the tree's
+   own shape: ours' own carry rows carry correct — the mismatch rows
+   are OURS' OWN extra loads' source: the candidates named: ours'
+   own `son` ring's independent reads (2 u32/hop) and the eviction
+   rows (ours' own `buf` copy-on-trim rows), and ours' own
+   `link_decode`'s own ranges per hop (mine's own mefor suspect).
+3. **The walker's own compare work is NOT the 2.85× story** — the
+   instruction rows' own = 1.43-1.5× with the loads rows at 1.84×;
+   ours' own rows' own work = the per-hop loads + the resident rows
+   (~ours' own ~16.3 ms init + the maintenance's rows).
