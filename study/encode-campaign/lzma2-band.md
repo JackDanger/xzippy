@@ -156,3 +156,36 @@ row parity) + rows this measurement bounds: ours' own per-hop rows at
 23 vs 7.8 ns/hop keep 1.43-1.47× in the instrument-consistent read; the
 2.47× un-instrumented row rides ours' own remaining parse-side shape
 (the per-lib parse's rows: ours' drive's per-chunk rows).
+
+## S7 — the per-hop COMPARE rows' own instrument audit (2026-12-13)
+
+The C-side's own /tmp-patched visit counts match ours' own (the hop
+count rows agreed per member: ours 17.6/B vs the C's 18.7/B on nci; the
+insert hops rows agreed byte-identical on the repeat/mixed shapes). But
+the C-side's OWN compare-stride rows (my zskip/zbt_cmps patch rows) were
+broken THREE placements in a row this campaign (my own instrument's rows,
+not a C-side fact): the audit within `/tmp/7zsrc26st/LzFind.c` reads the
+C's own compare as the same shape ours' rows read (the shared-prefix
+carry + the extension); the ctr's own honest reads of the C's compare
+stride rows (~0.45-1.06/hop) contradicted its own compare code's own
+loop shape (the extension's own `while (++len != lenLimit)` rows would
+read ~96/visit on the repeat shapes [the counted rows' own ~96 fp-repete
+stride matches ours' rows]). The plausible instrument rows: the cmp
+counter's own rows were either (a) lost to the splice-return rows, (b)
+counting only the FIRST branch's byte. The per-hop stride's own
+instrument rows on the C side are therefore **unreliable until the
+instrument rows are single-validated against a C-side instrument that
+can't miss the loop rows** (a gdb-space proxy on the same rows, not the
+source-patch rows).
+
+Rows to carry:
+- ours' per-hop 23 ns vs the C's 7.8 ns/hop rows (the un-instrumented
+  pair's own wall rows; both-thirds the same class rows) — the delta is
+  real at the wall level (2.85×) and the instructions' own 1.43-1.5×.
+- The walk's own hop rows agree (= the same count class per byte).
+- The compare-stride row's own honest state: ours' own 88-96
+  cmp-bytes/hop on the repeat shapes = the SAME row the C's own code
+  reads ON PAUSE — the C's own stride's own per-hop rows sit BROKEN on
+  my own instrument (my own rows, not a C-side verdict). The candidate
+  row finds the compare classes via the `/tmp/probes` rows next pass
+  (no source-reading verdict: the patch rows get the gdb row count).
