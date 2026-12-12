@@ -314,3 +314,35 @@ Rows to carry:
    instruction rows' own = 1.43-1.5× with the loads rows at 1.84×;
    ours' own rows' own work = the per-hop loads + the resident rows
    (~ours' own ~16.3 ms init + the maintenance's rows).
+
+## S12 — the perf-record rows (2026-12-13): the instrumentation's own bump rows dominate
+
+`perf record -e instructions:u` over ours' native route (the nci member,
+the enc-attr feature on, 1 priced@512 rep):
+
+| fn rows | share | decoded symbol |
+|---|---:|---|
+| `__aarch64_ldadd8_relax` | **58.4%** | ours' own enc-attr counter bumps (FM_STEPS/P rows' own `fetch_add` rows) |
+| `OptimalParser::next_symbol` | 17.4% | the parse walk row |
+| `MatchFinder::tree_walk` | 14.5% | the P1 walk row |
+| `literal_tree_price` | 3.4% | the P2b literal rows |
+| `find_matches` | 2.3% | the finder's own probe rows |
+| the rest (the emit/price rows) | ~3% | the engine's emit rows |
+
+Rows to carry:
+1. **58% of ours' own instrumented instructions = the
+   instrumentation's own counter rows** — the per-visit counter bumps
+   (591 M fetch_add rows) cost ≈ 9 s of the 22.8-s instrumented wall —
+   the instrument rows exceed ours' own work's own walk rows.
+2. Ours' own un-instrumented rows (the honest work rows) = ours' own
+   native rows' wall **13.69 s ÷ 39%non-instrumented** = ours' own tree
+   hop/parse/engine rows ≈ 13.7 s of the honest rows: ours' own real
+   work rows vs the C's own 5.54 s = **2.47×** — the honest per-hop row
+   reads 23 ns/hop (the binary rows' own honest class).
+3. The candidates ride on the honest shapes already (the loads rows
+   landed in S11; the compare carry rows in S10). The REMAINING
+   candidates: ours' own son-ring rows' own pointer rows and our own
+   buf's growing-Vec rows' own L1-load rows (the tree's hop's own 2-3
+   rows per hop's own...) — its own rows: the measured rows name ours'
+   own L1-loads/hop = 85.3 rows/hop (2× the C's 43.7) at the SAME hop
+   rows.
