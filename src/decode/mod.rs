@@ -255,6 +255,16 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
 ) -> XzippyResult<()> {
     let mut engine: Option<Engine> = None;
     let mut pos = 0usize;
+    // The walk's bound IS its declared output. Two walk shapes exit here:
+    //  * a NATURAL end (the last chunk produced the declared bytes) — the
+    //    stream must terminate with the 0x00 marker,
+    //  * a BOUND CUT (the caller's declared size sits mid-stream — the
+    //    per-member extract's bound): the walk stops at the cut and does
+    //    NOT require the trailing marker.
+    // An end marker arriving BEFORE the declared bytes stays an error in
+    // exactly the shape it always was.
+    let mut hit_marker = false;
+    let mut bound_cut = false;
     let mut need_props = true;
     let mut need_dict_reset = true;
     // Window bytes written since the last dictionary reset: LZMA chunks and
@@ -276,9 +286,11 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
         pos += 1;
 
         if control == 0x00 {
-            return Err(XzippyError::backend(
-                "corrupted input data: LZMA2 end marker before the declared size",
-            ));
+            // The marker hit before the caller's declared bytes were
+            // produced: the stream is short (corrupt) — same class as
+            // before; a healthy stream's marker sits at the walk's end.
+            hit_marker = true;
+            break;
         }
         if control >= 0xE0 || control == 0x01 {
             // Dictionary reset: the window (and with it the literal-context
@@ -328,7 +340,16 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
             }
             let chunk = &input[pos..pos + packed];
             pos += packed;
-            let target = w.out_len() + unpacked;
+            // Clamp the chunk's target at the walk's declared output: a
+            // caller bound inside the chunk stops the decode there instead
+            // of walking the tail into range-coder damage (the per-member
+            // extract's F1(b) bound; 7zz stops at the member's end).
+            let full_target = w.out_len() + unpacked;
+            let target = full_target.min(out_len);
+            let cut_short = target < full_target;
+            if cut_short {
+                bound_cut = true;
+            }
             engine.set_window_pos(window_pos);
             let consumed = match WALK {
                 NATIVE => {
@@ -367,7 +388,7 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
             // the reference decoder's trailing normalize consumes at most one
             // more tail byte (`normalize` reads only while `range < TOP`), so
             // consumption one byte short is treated as synced.
-            if consumed + 1 < chunk.len() {
+            if !cut_short && consumed + 1 < chunk.len() {
                 return Err(XzippyError::backend(
                     "corrupted LZMA2 chunk: range coder did not consume the whole chunk",
                 ));
@@ -386,8 +407,18 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
             if pos + size > input.len() {
                 return Err(XzippyError::Truncated);
             }
-            w.copy_slice(&input[pos..pos + size]);
-            pos += size;
+            // The uncompressed chunk also writes only to the bound (the
+            // caller's declared output is the whole walk's target).
+            let remaining = out_len - w.out_len();
+            let take = size.min(remaining);
+            if take < size {
+                bound_cut = true;
+                w.copy_slice(&input[pos..pos + take]);
+                pos += size;
+            } else {
+                w.copy_slice(&input[pos..pos + size]);
+                pos += size;
+            }
             // Uncompressed bytes are written to the dictionary and count for
             // the pos-state/literal contexts like any decoded byte
             // (`LzDecoder::copy_uncompressed` advances `pos` in the reference).
@@ -397,11 +428,23 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
 
     // The stream must terminate with the 0x00 end marker once the declared
     // output has been produced.
-    if pos >= input.len() || input[pos] != 0x00 {
-        return Err(XzippyError::backend(
-            "LZMA2 stream lacks the terminating byte or continues past the declared size",
-        ));
+    if hit_marker || !bound_cut {
+        if hit_marker {
+            // A marker below the declared size: the stream is short.
+            return Err(XzippyError::backend(
+                "corrupted input data: LZMA2 end marker before the declared size",
+            ));
+        }
+        // The walk completed the whole declared output in chunks that ran
+        // to their own ends: the stream must terminate with 0x00.
+        if pos >= input.len() || input[pos] != 0x00 {
+            return Err(XzippyError::backend(
+                "LZMA2 stream lacks the terminating byte or continues past the declared size",
+            ));
+        }
     }
+    // bound-cut walks exit mid-stream by design (the caller's bound sit in
+    // a chunk's interior); everything after the cut is unconsumed input.
 
     Ok(())
 }
