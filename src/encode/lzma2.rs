@@ -90,6 +90,12 @@ pub const DEFAULT_DICT_SIZE: u32 = 8 << 20;
 /// wrapper parity and bench speed, so the route pins 512 instead of
 /// plumbing a parse-depth knob through the production signatures.
 pub(crate) const PRICED_PARSE_DEPTH: usize = 512;
+pub(crate) fn priced_parse_depth() -> usize {
+    std::env::var("XZIPPY_PRICED_DEPTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(PRICED_PARSE_DEPTH)
+}
 
 /// Compress `input` into a raw LZMA2 chunk stream with one persistent LZMA
 /// state flowing across chunk boundaries — the production path.

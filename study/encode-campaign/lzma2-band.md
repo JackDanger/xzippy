@@ -52,3 +52,21 @@ via the same probes the lazippy tree's rows carried.
   E1/E2/E3 rows) — the lazippier tree's own dep = the same path rows.
 - The segment profiler: ours' native rows' shapes + the C-side
   (the vendored `external/7zip` SDK's LZMA-C leg) — next pass.
+
+## S3 — the native row's DEPTH PROP probe (measured 2026-12-13)
+
+`priced_parse_depth()` wired via `XZIPPY_PRICED_DEPTH` (the same shape as
+the cadence knob's probe rows). My own runs (3 rep rows apiece, nci at
+the census's own matched settings, the same toolchain fp):
+
+| depth | nci wall (rep rows) | median |
+|---|---|---:|
+| 512 (the route's own const) | 13.85 / 13.67 / 13.69 s | 13.69 |
+| **32 (the C leg's own budget)** | 15.46 / 14.26 / 13.94 s | 14.26 |
+
+The depth knob **cannot** move the native route's band (matching the
+lazippy tree's own H1b row — the budget never binds; the walk's own
+conditions stop it first). The 2.9× native deficit is NOT the walk's
+budget; the per-byte walker's own compare stride and the parse's own
+event mapping need the segment-level profiler (E-style rows, ours vs
+the FFI-bound leg) — next pass.

@@ -204,7 +204,7 @@ fn fragment_with_backend(
             lzma2::NativeParse::Greedy { nice_len, depth }
         }
         EncodeBackend::NativePriced => lzma2::NativeParse::Priced {
-            depth: lzma2::PRICED_PARSE_DEPTH,
+            depth: lzma2::priced_parse_depth(),
         },
         EncodeBackend::NativePricedAt { depth } => lzma2::NativeParse::Priced { depth },
     };
