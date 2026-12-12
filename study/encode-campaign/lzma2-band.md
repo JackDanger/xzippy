@@ -70,3 +70,26 @@ conditions stop it first). The 2.9× native deficit is NOT the walk's
 budget; the per-byte walker's own compare stride and the parse's own
 event mapping need the segment-level profiler (E-style rows, ours vs
 the FFI-bound leg) — next pass.
+
+## S4 — the native route vs the wrapper (measurement rows, sao + nci)
+
+`enc_wall` (the crate's own measurement bin) with my own
+`enc-attr = ["lazippy/enc-attr", "native-lzma2-encode"]` feature rows
+(the campaign instrumentation rides the native route):
+
+| member | native priced native wall | wrapper wall | native/wrapper | wrapper vs the C leg (4.86s@nci) |
+|---|---:|---:|---:|---:|
+| sao | 4.167 s | 3.346 s | 1.25× | 0.69× (the C leg is the SLOWER row on sao) |
+| nci | 21.825 s | 11.750 s | **1.86×** | 2.42× |
+
+Rows to carry: the native route's own wrapper-gap (1.86× on nci) is the
+per-parsed-band story our priced tier adds on TOP of the wrapper's own
+optimal-parse rows; the wrapper (lzma-rust2's optimal parser — the
+third-party port of the C's own GetOptimum rows) sits 2.42× the C leg on
+the same member. The wrapper=the band's own census row (the landing's
+own standing route); the native route beats it on ratio (nci 0.0531 vs
+0.0567 = 6% smaller) and loses on time. The E1/E2 tree-price shared rows
+(landed in ../lazippy via #43) are ALREADY riding the native route — the
+route's own residual gap is not the tree-shopping rows; the segment
+profiler (ours vs the vendored SDK's LzmaEnc leg, the same member rows)
+loads next.
