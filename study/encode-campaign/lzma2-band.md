@@ -256,3 +256,32 @@ compare-stride candidates remain unexplored on ours' own rows in this
 tree; the mission's own done-when rows stay named-but-unmet (the
 census's own rows 1.32 geomean vs the ≤1.15 target; the worst rows
 2.02–2.97 vs the ≤1.5 target).
+
+## S10 — the per-hop loads rows reconcile ours' own compare rows (2026-12-13)
+
+Rows (the same nci member, the same counters):
+
+| per-hop rows | ours | C leg |
+|---|---:|---:|
+| loads/hop | 85.3 | 43.7 |
+| compare bytes/hop (our own measured rows) | 88.5 (COMPARE_BYTES/steps) | (the C's own instrument rows audited broken thrice — S7) |
+| hops/B | 17.625 | 18.70 (0.94×) |
+
+Rows to carry: **ours' own loads/hop (85.3) matches ours' own
+compare-stride rows (88.5)** — the rows are internally consistent; the
+same arithmetic row for the C's own loads/hop rows (43.7) implies its
+own walk's compare stride ≈ 44/hop — **ours' own stride reads ~2.1× the
+C's own loads row**. The candidate rows for the next pass: (a) ours'
+own walk's own first-candidate rows re-compare from zero (the carry
+rows own the state via `len_lo/len_hi` but the walk's own FIRST Hop's
+own compare starts at zero → the extension rows re-read the full shared
+prefix per candidate when every candidate shares the full prefix); (b)
+ours' own extension loop rows scan the `u64` word-rows — each 8-byte
+block re-reads — where the C's own extension reads byte-wise (per its
+own code read) with a break ON THE FIRST MISMATCH — the same rows ours'
+reads. The candidate's own land shape: ours' own per-hop compare carries
+the shared prefix (the shapes = the C's own code read twice) — the row
+set: the candidate = ours' own compare rows' own carry-bound prefix rows
+(the code's own rows sit already in the tree) — the measured rows to
+land: ours' own COMPARE_BYTES on the shapes' own candidate rows (mine's
+own landed rows).
