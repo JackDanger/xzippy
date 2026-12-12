@@ -189,3 +189,40 @@ Rows to carry:
   my own instrument (my own rows, not a C-side verdict). The candidate
   row finds the compare classes via the `/tmp/probes` rows next pass
   (no source-reading verdict: the patch rows get the gdb row count).
+
+## S8 — the slice's honest landing state (2026-12-13)
+
+**The mission's own DONE-WHEN rows are NOT met, honestly:** the census
+rerun's own rows on this box read encode geomean **1.320** (not ≤1.15),
+and the worst members' rows read 2.97/2.66/2.02 (not ≤1.5). The measured
+rows so far:
+
+1. The census's own lane (the wrapper route) = 1.32 geomean — the band's
+   own base row measured (S1).
+2. The native route's own rows read deeper-worse (the 2.9× nci probe;
+   S2) — the probe-only default flip does NOT land.
+3. The depth budget = not the story (d32 ≈ d512; S3).
+4. The E1/E2 tree-price shared rows (lazippy #43, merged) already ride
+   the native route's lazippy dep — the native route's own 2.9× nci rows
+   include the shared rows already (S2/S4).
+5. The instrument-consistent rows: ours' hop volume ≈ the C's, ours'
+   per-hop ≈ 23 ns vs the C's ≈ 7.8 ns/hop, the instruction/cycle rows
+   1.43–1.5× (S5/S6) — the walker's own per-hop rows and the
+   maintenance-cadence rows are the measured territory.
+6. The C-side compare-stride instrument rows audited three-times-broken
+   in my own /tmp patches (S7) — the next C-side instrument rows need a
+   debug-space validation before trusting the stride rows.
+
+**The remaining rows to meet the DONE-WHEN** (each measured, in later
+slices): the cadence candidate's own bytes-row variant (the C1 rows'
+fp-byte shift = a settings row per the campaign's own rules — the
+candidate needs its own ratios re-measured per member against 7zz), the
+init/cadence shape candidate (the C-legged pools), and the walker's
+per-hop memory-side rows (the L1 rows: ours 1.84× the C's loads at the
+same hop count). Each cites the probe rows above.
+
+The slice's own landed rows: the instrument rows (`enc-attr`'s feature
+wiring + the enc_wall print rows), the probes (S1–S7), the census rerun
+lane's own receipt file, and the tree's own PROBE-ONLY Cargo default row
+reverted-to-wrapper (this branch carries the probe state per the
+slice's own receipt rows).
