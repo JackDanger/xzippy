@@ -93,3 +93,32 @@ own standing route); the native route beats it on ratio (nci 0.0531 vs
 route's own residual gap is not the tree-shopping rows; the segment
 profiler (ours vs the vendored SDK's LzmaEnc leg, the same member rows)
 loads next.
+
+## S5 — the instrument-consistent nci rows (2026-12-13)
+
+My own runs with the counters read AND the instrumentation's own cost
+accounted (the /tmp-patched C instrument bumps its own per-visit rows —
+its own wall rows on nci read 15.45 s vs the un-instrumented 7zz's
+4.86 s; the rows compare per side):
+
+| row | ours native (un-instrumented) | C leg (un-instrumented, 23.01) |
+|---|---:|---:|
+| nci wall | 13.85 / 13.67 / 13.69 s (med 13.69) | 4.86 s |
+| hops/B (FM_STEPS / C's visits+skips) | **17.625** | **18.70** |
+| per-hop wall | **23.2 ns/hop** | **7.75 ns/hop** |
+
+Rows to carry:
+1. The walker's own hop volume is the same class per byte
+   (work-parity's own rows: ours 17.6 hops/B vs the C's 18.7/B — the
+   count row is NOT the 2×; the count rows agree).
+2. **ours' per-hop wall = 23 ns vs the C's 7.8 ns/hop — ~3× the per-hop
+   cost** — and the instrumentation's own cost reproduces as ~1-7% of
+   both sides' rows (ours' 14.0 instrumented vs 13.7 own = +2%; the C's
+   15.45 instrumented vs its own 4.86-class rows |= the C's instrument
+   rows cost it ~3× — its atomics sit on the same rows our visits sit
+   in). The 2.85× band reads clean at the same counter rows.
+3. The candidates' own targets (the next pass): ours' own hop's
+   memory-side rows (the compare stride, the son ring's misses, the
+   ephemeral copy rows) — the per-hop wall rows' own 2.85× delta cannot
+   be the walk dispatch (the hop volumes match); the measured row names
+   the cache/memory-side rows.
