@@ -555,3 +555,33 @@ Rows carried:
    = the standing receipt's band.
 4. Battery: `cargo test --release` with the flip in the working tree =
    **95 passed / 0 failed** (this worktree, 2026-12-12).
+
+## S16 — the census + the wall certification (the PR #28 follow-up; RUNNER rows)
+
+State at this section's stamp: the flip landed via PR #28 (xzippy main
+`744f6ee`), the instrument counters landed via lazippy PR #47 (merged
+`96ed476`), the battery 95/0 rode the PR's checks.
+
+**The runners (both gated, both fleet-locked with the holder stamps):**
+
+1. `CENSUS_CODECS=lzma2 scripts/census/run.sh` — the sandbox census tree
+   (7zippy main `85d2cfb` clone, siblings at xzippy `744f6ee` + lazippy
+   `96ed476`), the oracle 7zz 23.01 (the census's own ZZ row), output
+   `/tmp/census-out-s15`. Gate: 5-min load < 3, pre/post rows printed in
+   its own log. Status at this stamp: **RUNNER WAITING ON THE GATE** (the
+   box carried another lane's 7z encode at ~100% CPU through the last
+   three gate checks; its pre-load rows above the gate = the runner's
+   own loop continues).
+2. The med-of-5 ×2 wall A/B (`/tmp/wall5.sh`): base-vs-flip
+   un-instrumented builds (base = `9cc365b`'s enc_wall pre-flip, flip =
+   the merged main's enc_wall), the 8 census-class members of S15, 5
+   reps × 2 windows, taskset -c 0,1, pre/mid/post load rows per window.
+   Status at this stamp: **CHAINED — waits for the census's own pid +
+   its own gate.**
+
+**The WILL-BE (the sections that complete this slice):** the census's
+own geomean/worst rows re-computed from its own census.jsonl (the
+contract: encode geomean ≤ 1.15, worst ≤ 1.5, decode geomean no worse
+than the standing 1.042), the med-of-5 wall rows' base-vs-flip medians
+per member with the load rows, and the honest verdict rows stamped per
+the campaign's rules (the contract's own numbers only from these runs).
