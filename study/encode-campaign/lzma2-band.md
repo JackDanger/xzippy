@@ -442,3 +442,78 @@ Rows to carry:
    rows per hop's own...) — its own rows: the measured rows name ours'
    own L1-loads/hop = 85.3 rows/hop (2× the C's 43.7) at the SAME hop
    rows.
+
+## S14 — the P02b candidate probed: ours at the twin's own fb=32 shape (2026-12-12)
+
+The volume rows (the enc-attr counters, lazippy instrument additions in
+the ../lazippy tree — ledger-stashed, not landed) + one probe knob:
+
+- Probe knob: `XZIPPY_PRICED_NICE` (`src/encode/lzma2.rs`, the Priced
+  arm's nice_len only; unset = the standing row bit-exact). Command rows
+  below quote it on/off on the same binaries.
+
+### The matched rows (nci, dict 1 MiB)
+
+| row | ours base (nice 96) | ours NICE=32 | twin26 1m (probe-count rows) |
+|---|---:|---:|---:|
+| fresh windows/B | 0.00522 (175,041) | **0.02088 (700,775)** | **0.02051 (686,482 GetOptimum)** |
+| finds/B (GetMatches class) | 0.552 | **0.1108** | **0.1085 (Bt4_ probe)** |
+| walked positions/B | 0.547 | **0.0921** | **0.0880 (calls − windows)** |
+| rep-sweep evals/B (P_REP) | 31.29 | **0.502** | — |
+| fresh-match evals/B (P_NORM) | 8.96/B | **0.516** | — |
+| walk steps/B (FM_STEPS) | 17.625 | **11.413** | 18.70-class (S5) |
+| packed bytes | 1,780,158 (ratio 0.0531) | **2,150,198 (0.0641)** | 2,152,525 |
+| ours/7zz size | 0.827 | **0.999** | 1.0007 (vs 7zz 23.01's own 2,153,190) |
+| wall (counter build, load 5–7) | 25.96 s | **7.48 s** | 6.21–7.37 s (in-window) |
+| wall (un-instrumented, load 3–6) | 17.23 s (in-window; standing honest 13.69) | **14.98 s** (first probe) | standing 5.54 (S5) |
+
+Commands (all `taskset -c 0,1`, fleet bench.lock held with the holder
+stamp, load quoted per row — the box carried load 3–7 through these
+runs, so every wall row here is provisional; the med-of-5 ×2 quiet
+windows re-certify before any landing wall row):
+
+```
+XZIPPY_PRICED_NICE=32 target/release/enc_wall .../nci 1048576 2 routed
+# first probe (load 5.06–6.85): 14.9763 s / 2,150,198 B; base in-window 17.2264 s / 1,780,158 B
+XZIPPY_PRICED_NICE=32 ... enc-attr build: 7.4836 s; base same build: 25.9597 s
+sudo -n perf probe -x /tmp/7zdrv26/lzenc26_1m 'GetOptimum'    → 686,482 entries
+sudo -n perf probe -x ... 'Bt4_MatchFinder_GetMatches'        → 3,639,832 entries (walk+top)
+```
+
+### The rows carried
+
+1. **The parse-side excess is OURS' nice-length sweep, not its pricing**
+   — at the C's own level-5 shape (`fb = 32`, its props-normalize
+   default; the census's matched 7zz cell rides the same class), ours'
+   whole parse volume lands at twin parity: windows 0.0209 vs 0.0205/B,
+   walks 0.0921 vs 0.0880/B, finds 0.1108 vs 0.1085/B. The P_REP row
+   (31.3 → 0.50/B) and the walk's per-window mean (105 → 4.3) follow:
+   the 105-step searches were mostly finding nothing better than
+   literal/rep recipes the 32-threshold decides immediately.
+2. **Bytes move to the twin's own shape**: 1,780,158 → 2,150,198 —
+   ours/7zz at the matched setting goes from a 0.83-class row (ours 17%
+   smaller) to **0.999** (ours still ≤ 7zz by 0.11% on this member). The
+   standing ratio-band verdict rides the census's own geomean rows;
+   per-member size rows are stamped for every run.
+3. **The wall class: ours ≈ the twin** (7.48 vs 6.21–7.37 in-window,
+   un-instr first probe 14.98 s vs the base's 17.23 in-window / 13.69
+   standing honest — the un-instr NICE=32 clean number needs its own
+   quiet-window med-of-5 rows; the box carried load 3–7 through this
+   pass).
+4. The route decision (NOT landed): moving the priced tier's census
+   nice pin 96 → 32 = a **parse-semantics change** (bytes move, here
+   toward 7zz's own: still ≤ 7zz everywhere measured so far). The landing
+   gates: per-member ratio rows (the running geomean vs 7zz stays
+   ≤ ~0.977-class), decode walls, the full battery, and the quiet
+   med-of-5 ×2 windows. The next slice runs those gates + at least the
+   three members (mixed/text/fp) and the census rerun.
+
+### Ledger (this pass)
+
+| # | claim | command | status |
+|---|---|---|---|
+| L1 | the twin's level-5 fb = 32 | grep `p->fb = (level < 7 ? 32 : 64)` in vendored LzmaEnc.c props-normalize | confirmed (code read for a SETTING, validated by the byte rows below) |
+| L2 | ours' window-walk span mean at nice 96 = 105 steps/window vs the twin's ~4 | the counters: P_WALK/N_WINDOWS 18.35M/175K; twin probe diff | confirmed |
+| L3 | at nice 32 ours' parse volumes = twin parity (windows/finds/walks ±2%) | the counter rows vs the two sudo probe counts | confirmed |
+| L4 | nice=32 wall ≈ 7.0–7.5 s on the counter build; 14.98/17.23 in-window un-instr | the runs above (load 3–7) | provisional — quiet-window re-run supersedes |
+| L5 | XZIPPY_PRICED_NICE unset keeps the standing row bit-exact | unset run reproduces 1,780,158 twice (this pass and the S13/S5 pass) | confirmed so far, battery pending |

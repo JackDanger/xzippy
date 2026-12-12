@@ -97,6 +97,17 @@ pub(crate) fn priced_parse_depth() -> usize {
         .unwrap_or(PRICED_PARSE_DEPTH)
 }
 
+/// Probe-only nice_len override for the priced tier (the census's matched
+/// 7zz level-5 build rides `fb = 32` by its own props-normalize defaults;
+/// the route's standing pin is lazippy's `NICE_LEN` = 96). Unset keeps the
+/// standing production row bit-exact.
+fn priced_parse_nice() -> usize {
+    std::env::var("XZIPPY_PRICED_NICE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(lazippy::enc::NICE_LEN)
+}
+
 /// Compress `input` into a raw LZMA2 chunk stream with one persistent LZMA
 /// state flowing across chunk boundaries — the production path.
 ///
@@ -195,7 +206,7 @@ pub(crate) fn encode_lzma2_stream_persistent_with(
 
     let (nice_len, depth) = match parse {
         NativeParse::Greedy { nice_len, depth } => (nice_len, depth),
-        NativeParse::Priced { .. } => (lazippy::enc::NICE_LEN, lazippy::enc::CHAIN_DEPTH),
+        NativeParse::Priced { .. } => (priced_parse_nice(), lazippy::enc::CHAIN_DEPTH),
     };
     let mut enc = StreamingLzmaEncoder::new(lc, lp, pb, dict_size.max(4096), nice_len, depth)
         .map_err(|e| XzippyError::Backend(e.to_string()))?;
