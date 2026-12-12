@@ -226,3 +226,33 @@ wiring + the enc_wall print rows), the probes (S1–S7), the census rerun
 lane's own receipt file, and the tree's own PROBE-ONLY Cargo default row
 reverted-to-wrapper (this branch carries the probe state per the
 slice's own receipt rows).
+
+## S9 — the per-hop L1-load rows (perf counters, 2026-12-13)
+
+The same nci member, the file's own counters (the perf-stat rows):
+
+| counter/hop | ours native | C leg | ours/C |
+|---|---:|---:|---:|
+| hops/B | 17.625 | 18.70 | 0.94× |
+| L1 loads/hop | **85.3** | **43.7** | **1.95×** |
+| L1 misses/hop | 0.331 | 0.526 | 0.64× |
+
+Rows to carry: **ours' own per-hop L1 loads read 2× the C's at the same
+hop count** — the per-hop wall row's 23-vs-7.8 ns/hop delta's shape is
+ours' own per-hop load rows (the tree walk's own compare/hop re-reading
+bytes its own carried lens should skip, the son-ring's 16.7M-slot
+pointer rows, or the buf's growing-Vec layout), while the L1-miss rows
+are the same class (0.33 vs 0.53 per hop — the C's own miss classes
+read slightly higher). Candidates for our own rows: the compare stride
+(ours' own carried-lens rows own state), the ring layout (ours' own
+son's u32 rows vs the C's own — identical shapes by code-read), and
+ours' own `buf`'s growing-`Vec` row layout (vs the C's own fixed
+ring+the cyclicBufferPos rows).
+
+**The work shape to land next (persisted)**: our own
+`tree_prices_shared` candidate rows landed in the lazippier tree at the
+lazippy dep's own HEAD (the E1/E2 landings) — the cadence + the
+compare-stride candidates remain unexplored on ours' own rows in this
+tree; the mission's own done-when rows stay named-but-unmet (the
+census's own rows 1.32 geomean vs the ≤1.15 target; the worst rows
+2.02–2.97 vs the ≤1.5 target).
