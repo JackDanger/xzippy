@@ -253,6 +253,25 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
     out_len: usize,
     w: &mut W,
 ) -> XzippyResult<()> {
+    let result = decode_chunk_stream_walk::<WALK, W>(input, out_len, w);
+    if result.is_err() {
+        // The walk stops at a symbol boundary, so the window's staged tail
+        // is complete output: hand it to the sink before the error leaves
+        // the walk. The reference decoder's caller holds the same partial
+        // decode (7zz's failing extract writes the delivered prefix), and
+        // the streamed targets fold/write fragments from it — 7zippy's
+        // failing-run extract row (round 8). Sink failures stay captured;
+        // the walk's own error surfaces unchanged.
+        w.flush_on_err();
+    }
+    result
+}
+
+fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
+    input: &[u8],
+    out_len: usize,
+    w: &mut W,
+) -> XzippyResult<()> {
     let mut engine: Option<Engine> = None;
     let mut pos = 0usize;
     // The walk's bound IS its declared output. Two walk shapes exit here:

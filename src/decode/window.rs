@@ -59,6 +59,13 @@ pub(crate) trait Window {
     fn reset_dict(&mut self);
     /// Append raw bytes (an LZMA2 uncompressed chunk).
     fn copy_slice(&mut self, bytes: &[u8]);
+    /// Hand the staged-but-unflushed output to the sink when the walk
+    /// errors. Only the sink-backed window has anything to deliver: the
+    /// engine stops at a symbol boundary, so every staged byte is a
+    /// complete symbol and the delivered prefix is the same partial
+    /// decode the reference decoder's caller sees. The default is a no-op
+    /// (the output-backed windows keep their whole output).
+    fn flush_on_err(&mut self) {}
     /// The view one chunk decodes through. For the output-backed window
     /// it is [`FlatCursor`]: pointer, length and capacity in locals (so
     /// they live in registers; through `&mut Vec` every byte store forces
@@ -100,6 +107,9 @@ impl<T: Window> Window for &mut T {
     }
     fn copy_slice(&mut self, bytes: &[u8]) {
         (**self).copy_slice(bytes)
+    }
+    fn flush_on_err(&mut self) {
+        (**self).flush_on_err()
     }
     type Cur<'b>
         = &'b mut T
@@ -628,6 +638,16 @@ impl Window for StreamingWindow<'_> {
         // the flush ended.
         self.flush_prefix(0);
         self.base = self.flushed + self.buf.len();
+    }
+
+    /// Deliver the staged output when the walk errors. The engine stops at
+    /// a symbol boundary, so every staged byte is a whole symbol — the
+    /// partial decode is the same prefix a reference decoder's failing
+    /// caller holds (7zz's failing extract writes the delivered prefix
+    /// too). A sink failure stays captured in `io_err`; the walk's own
+    /// error still surfaces and the landed bytes are what landed.
+    fn flush_on_err(&mut self) {
+        self.flush_prefix(0);
     }
 
     fn copy_slice(&mut self, bytes: &[u8]) {
