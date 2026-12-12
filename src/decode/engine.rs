@@ -252,6 +252,19 @@ impl Engine {
         while w.out_len() < target_len {
             w.ensure_room();
             rc.guard();
+            // The round-9 tail guard: at the symbol's start, before any
+            // bit matters, the reference check fires — the chunk's packed
+            // bytes must still cover this symbol's range reads (7zz's
+            // dummy-symbol projection at the input tail: the symbol whose
+            // reads would run past the chunk's packed bytes is rejected
+            // before its writes, so the delivered prefix stops where
+            // 7zz's run stops). The emitted prefix is exactly what landed;
+            // the round-8 flush shape keeps it.
+            if rc.over_read() {
+                return Err(XzippyError::backend(
+                    "range decoder exhausted the chunk's packed bytes",
+                ));
+            }
             let pos_state = h.pos & self.pos_mask;
             let bit = rc.bit(&mut self.is_match[h.state][pos_state]);
             if bit == 0 {
