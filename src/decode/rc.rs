@@ -54,6 +54,19 @@ pub(crate) trait Walks: Sized {
     fn direct(&mut self, count: u32) -> u32;
     /// Bytes consumed, including the 5-byte header.
     fn consumed(&self) -> usize;
+    /// A normalization already read at or past the chunk's end: the
+    /// reference decoder refuses the chunk at the next symbol boundary
+    /// (the round-9 tail-parity guard). `false` for the bounds-checked
+    /// walks' default.
+    fn over_read(&self) -> bool {
+        false
+    }
+    /// The residual range-code register (the stream-end state check's
+    /// input; the natural end verifies it like the reference decoder's
+    /// finish rule).
+    fn residual(&self) -> u32 {
+        0
+    }
     /// Called at every symbol boundary (see [`Rc`]'s padded mode).
     #[inline(always)]
     fn guard(&mut self) {}
@@ -82,6 +95,11 @@ pub(crate) struct Rc<'a, const PADDED: bool = false> {
     end: *const u8,
     range: u32,
     code: u32,
+    /// A normalization read at or past the chunk's end: the padded mode
+    /// keeps a corrupt walk decoding zeros where the reference decoder
+    /// refuses (the round-9 tail-parity rows), so the walk checks this
+    /// flag at the next symbol boundary and aborts the chunk there.
+    over_read: bool,
     _chunk: core::marker::PhantomData<&'a [u8]>,
 }
 
@@ -113,6 +131,7 @@ impl<'a, const PADDED: bool> Rc<'a, PADDED> {
             end: r.end,
             range: u32::MAX,
             code: u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]),
+            over_read: false,
             _chunk: core::marker::PhantomData,
         })
     }
@@ -178,6 +197,7 @@ struct Regs<const PADDED: bool> {
     end: *const u8,
     range: u32,
     code: u32,
+    over_read: bool,
 }
 
 impl<const PADDED: bool> Regs<PADDED> {
@@ -188,6 +208,7 @@ impl<const PADDED: bool> Regs<PADDED> {
             end: rc.end,
             range: rc.range,
             code: rc.code,
+            over_read: rc.over_read,
         }
     }
 
@@ -196,6 +217,7 @@ impl<const PADDED: bool> Regs<PADDED> {
         rc.cur = self.cur;
         rc.range = self.range;
         rc.code = self.code;
+        rc.over_read = self.over_read;
     }
 
     #[inline(always)]
@@ -209,6 +231,14 @@ impl<const PADDED: bool> Regs<PADDED> {
             } else {
                 0
             };
+            // A read at or past the end: the padded mode still lands the
+            // zero byte (the bit stream stays bit-exact for legit walks);
+            // the flag tells the engine's loop where a reference decode
+            // refuses (the round-9 guard) without touching the hot path's
+            // read itself.
+            if self.cur >= self.end {
+                self.over_read = true;
+            }
             self.cur = self.cur.wrapping_add(1);
             self.code = (self.code << 8) | b as u32;
             self.range <<= 8;
@@ -400,6 +430,16 @@ impl<const PADDED: bool> Walks for Rc<'_, PADDED> {
             self.cur = self.end;
         }
     }
+
+    #[inline(always)]
+    fn over_read(&self) -> bool {
+        self.over_read
+    }
+
+    #[inline(always)]
+    fn residual(&self) -> u32 {
+        self.code
+    }
 }
 
 impl<const PADDED: bool> Rc<'_, PADDED> {
@@ -528,6 +568,16 @@ impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
 
     fn consumed(&self) -> usize {
         self.0.consumed()
+    }
+
+    #[inline(always)]
+    fn over_read(&self) -> bool {
+        self.0.over_read()
+    }
+
+    #[inline(always)]
+    fn residual(&self) -> u32 {
+        self.0.code()
     }
 }
 

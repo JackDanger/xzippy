@@ -370,7 +370,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 bound_cut = true;
             }
             engine.set_window_pos(window_pos);
-            let consumed = match WALK {
+            let (consumed, residual, chunk_len) = match WALK {
                 NATIVE => {
                     padded.clear();
                     padded.extend_from_slice(chunk);
@@ -385,19 +385,31 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                         }
                     };
                     engine.decode_chunk(&mut rc, w, target)?;
-                    rc::Walks::consumed(&rc)
+                    (
+                        rc::Walks::consumed(&rc),
+                        rc::Walks::residual(&rc),
+                        chunk.len(),
+                    )
                 }
                 FANOUT => {
                     let rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
                     let mut rc = rc::LazippyWalks::<true>(rc);
                     engine.decode_chunk(&mut rc, w, target)?;
-                    rc::Walks::consumed(&rc)
+                    (
+                        rc::Walks::consumed(&rc),
+                        rc::Walks::residual(&rc),
+                        chunk.len(),
+                    )
                 }
                 _ => {
                     let rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
                     let mut rc = rc::LazippyWalks::<false>(rc);
                     engine.decode_chunk(&mut rc, w, target)?;
-                    rc::Walks::consumed(&rc)
+                    (
+                        rc::Walks::consumed(&rc),
+                        rc::Walks::residual(&rc),
+                        chunk.len(),
+                    )
                 }
             };
             window_pos += unpacked;
@@ -407,9 +419,22 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
             // the reference decoder's trailing normalize consumes at most one
             // more tail byte (`normalize` reads only while `range < TOP`), so
             // consumption one byte short is treated as synced.
-            if !cut_short && consumed + 1 < chunk.len() {
+            if !cut_short && consumed + 1 < chunk_len {
                 return Err(XzippyError::backend(
                     "corrupted LZMA2 chunk: range coder did not consume the whole chunk",
+                ));
+            }
+            // The reference decoder's stream-end rule: a chunk that completed
+            // its declared output ends its range stream with a zero residual
+            // code (the encoder's flush guarantee). A corrupted tail flips
+            // the carried bits — the end state refuses exactly where the
+            // reference decoder's strict finish refuses (the round-9 B3
+            // rows: the tail flips whose decoded output stays pristine, so
+            // nothing downstream can catch them). A bound cut leaves the
+            // stream mid-decode by design and skips the check.
+            if !cut_short && !hit_marker && residual != 0 {
+                return Err(XzippyError::backend(
+                    "corrupted LZMA2 chunk: range coder stream-end state is not zero",
                 ));
             }
         } else if control > 0x02 {

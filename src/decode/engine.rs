@@ -252,10 +252,23 @@ impl Engine {
         while w.out_len() < target_len {
             w.ensure_room();
             rc.guard();
+            // The round-9 tail guard: at the symbol's start, before any
+            // bit matters, the reference check fires — the chunk's packed
+            // bytes must still cover this symbol's range reads (7zz's
+            // dummy-symbol projection at the input tail: the symbol whose
+            // reads would run past the chunk's packed bytes is rejected
+            // before its writes, so the delivered prefix stops where
+            // 7zz's run stops). The emitted prefix is exactly what landed;
+            // the round-8 flush shape keeps it.
+            if rc.over_read() {
+                return Err(XzippyError::backend(
+                    "range decoder exhausted the chunk's packed bytes",
+                ));
+            }
             let pos_state = h.pos & self.pos_mask;
             let bit = rc.bit(&mut self.is_match[h.state][pos_state]);
             if bit == 0 {
-                self.decode_literal::<C, W>(rc, w, h);
+                self.decode_literal::<C, W>(rc, w, h)?;
             } else {
                 let rep_bit = rc.bit(&mut self.is_rep[h.state]);
                 if rep_bit == 0 {
@@ -281,7 +294,12 @@ impl Engine {
     }
 
     #[inline(always)]
-    fn decode_literal<C: Walks, W: Window>(&mut self, rc: &mut C, w: &mut W, h: &mut Hot) {
+    fn decode_literal<C: Walks, W: Window>(
+        &mut self,
+        rc: &mut C,
+        w: &mut W,
+        h: &mut Hot,
+    ) -> XzippyResult<()> {
         // `state < 7` exactly when the previous symbol was a literal, whose
         // byte is `h.prev`; after a match / rep the walk reads the window
         // (it needs the match byte from there anyway).
@@ -298,9 +316,20 @@ impl Engine {
             h.state -= if h.state < 10 { 3 } else { 6 };
             rc.matched_literal(&mut self.literal_probs[sub], match_byte) as u8
         };
+        // The round-9 tail guard: this symbol's range reads crossed the
+        // chunk's packed bytes — the reference decoder's dummy projection
+        // rejects the symbol before its writes (the +1-byte rows), so the
+        // engine refuses before the literal lands; the delivered prefix is
+        // exactly what the reference run wrote.
+        if rc.over_read() {
+            return Err(XzippyError::backend(
+                "range decoder exhausted the chunk's packed bytes",
+            ));
+        }
         w.push_literal(byte);
         h.prev = byte;
         h.pos += 1;
+        Ok(())
     }
 
     #[inline(always)]
@@ -342,6 +371,14 @@ impl Engine {
 
         if dist == END_MARKER_DIST {
             return Ok(true);
+        }
+        // The round-9 tail guard (match writes): the symbol's reads crossed
+        // the chunk's end — refuse before the window's repeat, as the
+        // reference dummy projection does.
+        if rc.over_read() {
+            return Err(XzippyError::backend(
+                "range decoder exhausted the chunk's packed bytes",
+            ));
         }
         self.reps[0] = dist;
         w.repeat(dist as usize, len as usize)
@@ -388,6 +425,12 @@ impl Engine {
 
         h.state = if lit { 8 } else { 11 };
         let len = self.rep_len.decode(pos_state, rc);
+        // The round-9 tail guard (rep-match writes): as decode_match's.
+        if rc.over_read() {
+            return Err(XzippyError::backend(
+                "range decoder exhausted the chunk's packed bytes",
+            ));
+        }
         w.repeat(self.reps[0] as usize, len as usize)
             .map_err(XzippyError::backend)?;
         h.pos += len as usize;
