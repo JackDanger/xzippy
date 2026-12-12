@@ -1,0 +1,54 @@
+# Study(encode-campaign): the lzma2 encode band, segment level (step: jz-enc1-encode-1)
+
+**Status: in progress.** The mission: the census receipt's lzma2 encode
+band 1.37× geomean (the round-9 rows; this box's own re-run on the merged
+main reads 1.320× over 30 members — see D1 below) has to reach ≤ 1.15
+with the worst rows ≤ 1.5; decode walls may not regress. The wrapper's
+own rows (the census's route: `7zippy a -mlzma2:1m` = the
+`lzma-rust2` Lzma2Writer with the `native-lzma2-encode` feature OFF —
+env.json's codec_writers table shows the writer lane; the
+feature's default-off row is `Cargo.toml:26`) are the receipt's band;
+the native route (`encode_lzma2_stream_persistent` driving lazippy's
+priced parse tier at depth 512, composing lazippy's tree rows where the
+E1/E2 shared-price landings ride in) reads WORSE on the worst member.
+
+## S1 — the census band, re-measured on this box (2026-12-12)
+
+`CENSUS_CODECS=lzma2 scripts/census/run.sh` (the census run on the
+merged main `9d51584` tree's own 7zippy; the mission's own a32f596 quote is one
+merge older — the band's shape is the same):
+
+| row | this re-run | the mission's receipt |
+|---|---:|---:|
+| encode geomean (ours/7zz) | **1.320** | 1.37 |
+| worst members | access.log **2.97**, nci **2.66**, data.json 2.02, data.csv 1.76 | access.log 2.92, nci 2.66*, data.json 2.14 |
+| the ratio geomean | 0.977-class (unchanged by construction) | 0.977 |
+| decode geomean | 1.042 | 1.16 |
+
+## S2 — the native route DEEPER-WORSE (the probe row, nci at the census's own matched settings)
+
+The 7zippy tree built with `lazippier`'s default wired to the native row
+(the PROBE-ONLY flip: this branch's Cargo.toml carries it for the probe
+rows and does not land), the census's own encode cell:
+
+| engine | nci encode wall | bytes |
+|---|---:|---:|
+| 7zz 23.01 `-md=1m -mmt=1 -mx=5` | **4.86 s** | 2,153,190 |
+| ours NATIVE (the lazippy-priced route's own depth-512 chain) | **14.01 / 13.82 s** (2.9×) | 1,780,239 |
+
+The native route's own probe row is deeper-WORSE than the wrapper's own
+2.66× — the walk at the priced tier's depth-512 budget does
+significantly more per-band work than the wrapper's own
+`Lzma2Writer` optimal parser. The lazy-budget rows (the depth knob
+512 → 32) and the segment-level probes come next; the per-segment
+profile (the E1-style rows, the P-walker's rows, the emit rows) runs
+via the same probes the lazippy tree's rows carried.
+
+## Status / the next rows
+
+- The wrapper's own band = the census's own print (the native route's OWN
+  default-on flip = PROBE-ONLY, not landing).
+- The candidate hooks land on the lazippy tree (already merged #43's
+  E1/E2/E3 rows) — the lazippier tree's own dep = the same path rows.
+- The segment profiler: ours' native rows' shapes + the C-side
+  (the vendored `external/7zip` SDK's LZMA-C leg) — next pass.
