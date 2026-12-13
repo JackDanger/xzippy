@@ -814,3 +814,29 @@ the 7zz-class delta.
   bounded scope).
 - Every landed state rode PRs (#28/#29/#33/#34/#35/#36/#37 xzippy, #47
   lazippy), the CI green per merge, the byte rows bit-exact per gate.
+
+## S23 — the next_symbol sweep-split row: no-go; the cheap class closed (2026-12-13)
+
+The S19's named structural candidate's first bounded attempt: the
+fresh-window's two sweeps (the rep-length sweep + the fresh-match sweep)
+split out of the `next_symbol` monolith into their own methods (the
+helper shape mirrors `price_position`'s split; the same candidate order,
+the same comparisons in the same sequence — byte-exact by construction).
+
+| build | nci wall (1 rep, gated) | bytes |
+|---|---:|---:|
+| the merged main's default | 5.34–5.46 | 2,150,198 |
+| the sweep-split | 5.6479 s | 2,150,198 |
+
+Byte rows bit-exact ✓; battery 84 green ✓; the wall class unchanged
+(5.65 vs 5.34–5.60 = scatter) — **no gain**. The monolith's frame
+pressure = NOT the per-event cost's lever either. Four measured no-gos
+now close the cheap/class candidate space (the S20 LTO, the S21
+price-shadow, the S22 target-cpu, the S23 split).
+
+**The campaign's residual stands honestly bounded**: ours = the twin's
+own wall class on the measured members; the sweep to the 7zz cells reads
+the competitor build's own quality delta (the twin-vs-7zz's measured
+1.10–1.14); the honest next shape beyond = the genuinely deep state
+restructure (its candidates named in the S19/S21 rows), a separate
+engine slice with its own campaign's gates.
