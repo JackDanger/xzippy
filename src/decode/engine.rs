@@ -425,6 +425,82 @@ impl Engine {
         Ok(())
     }
 
+    /// The one-symbol eos tail (the LZMA1 coder's mark-then-flush end).
+    ///
+    /// The reference decoder's `SzDecodeLzma` calls `LzmaDec_DecodeToDic`
+    /// with `LZMA_FINISH_END` until the packed stream drains: on an
+    /// `lzma:eos=on` archive the end-marker symbol and the range-coder
+    /// flush live past the declared output, and their decode runs that one
+    /// symbol with nothing left to write (`limit == dicPos`; the match
+    /// arm's `rem == 0` pause). Only the end marker (`distance ==
+    /// 0xFFFFFFFF` → their `remainLen = kMatchSpecLenStart`) reaches the
+    /// finish check; a literal or rep match past the declared output is
+    /// their `RETURN_NOT_FINISHED_FOR_FINISH` refusal class.
+    ///
+    /// The symbol runs against a shadow window (the writes no-op exactly
+    /// like their `dicPos == limit` decode), with the same tail-zone probe
+    /// gate the walk itself runs. Returns `Ok(true)` when the end marker
+    /// was decoded — the strict residual rule then reads the flushed code
+    /// register — and `Ok(false)` for any other symbol or a rejected
+    /// probe (the caller's refusal class either way).
+    pub(crate) fn decode_tail_symbol<C: Walks, W: Window>(
+        &mut self,
+        rc: &mut C,
+        w: &mut W,
+    ) -> XzippyResult<bool> {
+        let mut h = Hot {
+            state: self.state as usize,
+            pos: self.pos,
+            prev: w.get_byte(0),
+        };
+        if rc.tail_left() < TAIL_ZONE {
+            let frozen = self.clone();
+            let mut probe_rc = rc.clone();
+            probe_rc.clear_over_read();
+            let rejected = {
+                let mut hp = Hot {
+                    state: h.state,
+                    pos: h.pos,
+                    prev: h.prev,
+                };
+                let mut shadow = ShadowWindow(w);
+                let run = self.project_one(&mut probe_rc, &mut shadow, h.pos, &mut hp);
+                run.is_err() || probe_rc.over_read()
+            };
+            *self = frozen;
+            if rejected {
+                return Ok(false);
+            }
+        }
+        // The real symbol on the walk's own rc; the shadow window swallows
+        // whatever it would write (their `dicPos == limit` decode).
+        let mut local = rc.take();
+        let marker = {
+            let mut shadow = ShadowWindow(w);
+            let pos_state = h.pos & self.pos_mask;
+            let write_bound = h.pos;
+            let bit = local.bit(&mut self.is_match[h.state][pos_state]);
+            if bit == 0 {
+                // A literal past the declared output: no decode (their
+                // rem == 0 pause + the empty-input refusal).
+                false
+            } else {
+                let rep_bit = local.bit(&mut self.is_rep[h.state]);
+                if rep_bit == 0 {
+                    self.decode_match(&mut local, &mut shadow, pos_state, &mut h, write_bound)?
+                } else {
+                    // A rep match past the declared output: no decode (a
+                    // rep cannot follow the output-complete symbol).
+                    false
+                }
+            }
+        };
+        self.state = h.state as u8;
+        self.pos = h.pos;
+        rc.put(local);
+        Ok(marker)
+    }
+
     /// The one-symbol read-only projection (the C reference's
     /// `LzmaDec_TryDummy` shape): runs the next symbol's full decode path
     /// against a shadow window (the writes no-op) on the caller's taken rc
