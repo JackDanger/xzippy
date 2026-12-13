@@ -660,3 +660,41 @@ Commands: the census's own env rows (the env.json in
 `/tmp/census-out-s15/`), the med rows in `/tmp/wall5_real.rows`, the
 chain's log with the pre/post loads `/tmp/enc-final.chain.log`. The
 runner script + the raw rows land with the receipt's follow-up PR.
+
+## S18 — the post-flip profile: parse at twin parity, the residual named by member class (2026-12-13)
+
+The same instrument (un-instrumented, perf record cycles:u, gated window:
+pre **0.68 / post 0.70**, fleet-locked, nci, the flip's binary at merged
+main):
+
+| segment | ours base (13.69 s) | **ours flip (5.92 s)** | twin (6.27 s, S13) |
+|---|---:|---:|---:|
+| P01 walk | 51.9% (7.10 s) | **78.3% (~4.63 s)** | 80.2% (5.03 s) |
+| P02b parse | 43.8% (5.99 s) | **12.6% (~0.74 s)** | 10.8% (0.68 s) |
+| P02a maint | 0.48% | 0.04% | 0.22% |
+
+Rows carried:
+1. **The C-engine parity the campaign aimed at is reached** on the walk
+   (ours 4.63 vs the twin's 5.03 — ours now UNDER) and on the parse
+   (ours 0.74 vs the twin's 0.68 = 1.1×). The fb=32 flip's full
+   consequence: ours' own nci hybrid wall ≈ the twin's wl; the census's
+   own cell rows (nci 1.10×) carry the 7zippy-pipeline's overhead rows
+   on top.
+2. **The census's remaining 1.2–1.5-class members** (the S17's own
+   worst rows: ecoli 1.54, symbols 1.51, samba 1.49, data.sqlite 1.48,
+   winexe 1.47, data.json 1.46) read the same flip state — their
+   residual = NOT the walk/parse segment rows at nci-class but their
+   own per-member mixes (the wall A/B's own rows: sao/mozilla at
+   0.81–0.96 vs 7zz's own = the pipeline overhead + their own shapes;
+   sqlite's flip = 20.31 = parity with the base's 20.92 = the fb=32's
+   win misses this class: its own per-position pricing rows differ).
+   The next-candidate set = the S17/S18's member-class rows: measure
+   the twin's own sqlite/ecoli-class shape against ours at the same
+   settings before any further engine change (the volume rows first,
+   the cost-per-event second — the S14 protocol's own order).
+3. The gates: the whole campaign's landed state rides merged main
+   (xzippy #28/#29/#33; lazippy #47); the receipt's own rows close the
+   campaign's remaining audit trail (the residual candidates named =
+   the done-when's 1.221 > 1.15 geomean + the 1.54/1.51 worst rows: not
+   met; decode ✓; the size band's own honest move to parity = the
+   landed consequence).
