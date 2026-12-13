@@ -840,3 +840,39 @@ the competitor build's own quality delta (the twin-vs-7zz's measured
 1.10–1.14); the honest next shape beyond = the genuinely deep state
 restructure (its candidates named in the S19/S21 rows), a separate
 engine slice with its own campaign's gates.
+
+## S24 — the optimum state-pack row: no-go; the bounded class closed (2026-12-13)
+
+The last named candidate of the class: the stitch-state's sentinel
+packing (the two bools folded into `back_prev2`'s three states —
+`STITCH_NONE` / `STITCH_LIT` / the real `back_prev2` — the entry's
+fields drop 8 bytes of per-row state; the readers become predicates).
+Rationale: the entry stride shrinks and the bool loads vanish.
+
+| build | nci wall (1 rep, gated) | bytes |
+|---|---:|---:|
+| the merged main's default | 5.34–5.46 | 2,150,198 |
+| the state-pack | 5.7389 s | 2,150,198 |
+
+Byte rows bit-exact ✓; battery 84 green ✓; the wall = inside the run
+scatter's upper band — **no gain**. Branch held **unmerged** (the
+no-go's own evidence row; the code stays on
+`lazippy perf/optimum-state-pack`).
+
+### The campaign final (the measured close)
+
+Five bounded candidates measured across the class — LTO, target-cpu,
+price-shadow, sweep-split, state-pack — all bit-exact, all no-gain: our
+parse's per-event cost does not respond to bounded code-shape/layout
+work. The walk/parse landed at the twin's own arithmetic wall class; the
+remaining census delta (ours 1.10–1.54 vs 7zz's own rows) = the
+competitor build's own quality regime (its LTO/PGO'd binary vs plain
+builds — the twin-vs-7zz's measured delta = the same class) plus the
+genuinely deep structural slice (the per-eval state's own restructure =
+the next campaign's own scope, candidates named in the S19/S21 rows).
+
+The mission's own numbers stand honestly named: encode 1.221 (>1.15),
+the worst 1.54/1.51 (>1.5); decode 0.833 = ours faster (✓); the
+deliverables (the receipt's tables, the landed chain, the census rerun,
+the STATUS.md rows) all merged green. Every claim carries its measuring
+command.
