@@ -757,3 +757,25 @@ rides the competitor build's own quality (7zz's LTO/PGO state), not our
 engine's arithmetic. The LTO row = **NO-GO** (no wall win); the next
 candidate's set = the 7zz-class build's segmentation (PGO state) or the
 engine's own spill-state work, both named in the S19 rows.
+
+## S21 — the price-shadow SOA row: no-go (2026-12-13)
+
+The candidate from the S19/S20 rows: `opts_prices` — a tight `Vec<u32>`
+shadow of the opts' own `price` column (every read in the per-length
+sweeps switched to the shadow; every set1/set2/set3/reset call mirrors
+into it; the struct's own copy stays written). Rationale: the 40-byte
+entry stride's own rows were the S19's per-eval density suspect; the
+shadow's own array = 16 KB L1-resident class.
+
+| build | nci wall (1 rep, gated) | bytes |
+|---|---:|---:|
+| the merged main's default | 5.34–5.46 | 2,150,198 |
+| the price-shadow SOA | 5.6323 s | 2,150,198 |
+
+Byte rows bit-identical ✓; the wall class unchanged (5.63 vs 5.34–5.60
+inside the run scatter) — **no gain**. Battery 84 green on the branch.
+The honest verdict: the compiler's reuse class already covers the price
+column's stride; the residual's per-event cost rows need a deeper
+structural shape (the parse state's own packing/restructure, the
+candidate set the S19 rows named), not cheap layout rows. Landed as the
+campaign's last no-go row of this slice.
