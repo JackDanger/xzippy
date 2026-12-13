@@ -230,13 +230,14 @@ pub fn decode_lzma1_streaming<W: std::io::Write>(
     out: &mut W,
 ) -> XzippyResult<()> {
     let out_len = usize::try_from(uncompressed_size)
-        .map_err(|_| XzippyError::backend("LZMA uncompressed size does not fit this platform"))?;
-    let mut engine = crate::decode::engine::Engine::new(props_byte)?;
+        .map_err(|_| XzippyError::backend1("LZMA uncompressed size does not fit this platform"))?;
+    let mut engine = crate::decode::engine::Engine::new(props_byte).map_err(map_lzma1_family)?;
     engine.set_window_pos(0);
     // The LZMA1 rc stream starts with its own 5-byte rc-init block
     // (0x00 + 4 code bytes), which RangeDecoder::new validates and skips.
     let mut rc = rc::LazippyWalks::<true>::fanout(
-        lazippy::range_coder::decoder::RangeDecoder::new(input).map_err(XzippyError::backend)?,
+        lazippy::range_coder::decoder::RangeDecoder::new(input)
+            .map_err(|e| map_lzma1_family(XzippyError::backend(e)))?,
         input.len(),
     );
     let mut w = window::StreamingWindow::new(out, dict_len);
@@ -247,14 +248,13 @@ pub fn decode_lzma1_streaming<W: std::io::Write>(
         // prefix is exactly the reference run's (the round-10 C3 rows).
         w.flush_on_err();
     }
-    match result {
+    // The LZMA1 route's error family: the backend carry re-labels onto the
+    // LZMA family at this entry (round-12 E1b: 7zz's LZMA1 row prints the
+    // data-error class without the LZMA2 tag).
+    match result.map_err(map_lzma1_family) {
         Ok(()) => {}
         Err(e) => return Err(e), // the walk's own refusal; the prefix already landed
     }
-    // Flush the staging buffer BEFORE the end rule: the delivered prefix
-    // rides the sink even when the end check refuses the run (the round-10
-    // C2 rows deliver 7zz's FULL failing-run file set at the strict stop).
-    w.finish().map_err(XzippyError::Io)?;
     // The LZMA stream's own end rule (LzmaDec.c's finish check: after the
     // decoder reaches dicLimit with no pending symbol, the range coder's
     // residual code must be zero — a flattened-tail corruption that decoded
@@ -262,11 +262,49 @@ pub fn decode_lzma1_streaming<W: std::io::Write>(
     // with Data Error). The residual is plain data on a clean encode: the
     // encoder's flush state.
     if rc.residual() != 0 {
-        return Err(XzippyError::backend(
-            "corrupted LZMA stream: range coder stream-end state is not zero",
+        // The output-complete walk can leave the stream's own end marker
+        // plus flush unconsumed: on an `lzma:eos=on` archive the marker
+        // symbol lives past the declared output (the reference decoder's
+        // `SzDecodeLzma` keeps calling with `LZMA_FINISH_END` until the
+        // packed stream drains and requires the marker's
+        // FINISHED_WITH_MARK status). One suppressed-write tail symbol
+        // consumes it; any other symbol past the limit is that same
+        // refusal class. The delivered prefix rides the sink either way
+        // (the round-10 C2 rows' flush shape).
+        match engine.decode_tail_symbol(&mut rc, &mut w) {
+            Ok(true) if rc.residual() == 0 => {
+                w.finish().map_err(XzippyError::Io)?;
+                return Ok(());
+            }
+            Ok(true) => {
+                // The marker landed but the code register is dirty: their
+                // post-marker `code != 0` finish check refuses.
+                w.flush_on_err();
+            }
+            Ok(false) => w.flush_on_err(),
+            Err(e) => {
+                w.flush_on_err();
+                return Err(map_lzma1_family(e));
+            }
+        }
+        return Err(XzippyError::Backend1(
+            "corrupted LZMA stream: range coder stream-end state is not zero".to_string(),
         ));
     }
+    // Flush the staging buffer BEFORE the end rule: the delivered prefix
+    // rides the sink even when the end check refuses the run (the round-10
+    // C2 rows deliver 7zz's FULL failing-run file set at the strict stop).
+    w.finish().map_err(XzippyError::Io)?;
     Ok(())
+}
+
+/// The LZMA1 route's error family: the backend carry re-labels onto the
+/// LZMA family at the LZMA1 entry (the shim above).
+fn map_lzma1_family(e: XzippyError) -> XzippyError {
+    match e {
+        XzippyError::Backend(msg) => XzippyError::Backend1(msg),
+        other => other,
+    }
 }
 
 /// Walk selectors for [`decode_with`]: xzippy's own range decoder (the
