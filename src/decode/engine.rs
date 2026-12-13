@@ -28,6 +28,7 @@
 
 use super::rc::{Walks, LIT_ROW};
 use super::window::Window;
+use lazippy::error::LazippyResult;
 #[cfg(test)]
 use lazippy::range_coder::decoder::RangeDecoder;
 use lazippy::range_coder::decoder::PROB_INIT;
@@ -50,6 +51,39 @@ const REPS: usize = 4;
 
 /// The all-distance-away code the model emits for the end-of-stream marker.
 const END_MARKER_DIST: u32 = 0xFFFF_FFFF;
+
+/// The reference decoder's `LZMA_REQUIRED_INPUT_MAX`: with fewer chunk
+/// bytes left than this, every symbol start runs the read-only dummy
+/// projection first (`LzmaDec_TryDummy`), and a projection that would
+/// read past the chunk's packed bytes ends the walk cleanly.
+const TAIL_ZONE: usize = 20;
+
+/// The dummy projection's window: reads and the produced length delegate
+/// to the real window; the writes no-op (the projection must not move
+/// the output — the C reference's TryDummy runs read-only).
+struct ShadowWindow<'s, W: Window>(&'s mut W);
+
+impl<W: Window> Window for ShadowWindow<'_, W> {
+    fn get_byte(&self, dist: usize) -> u8 {
+        self.0.get_byte(dist)
+    }
+    fn push_literal(&mut self, _byte: u8) {}
+    fn repeat(&mut self, _dist: usize, _len: usize) -> LazippyResult<()> {
+        Ok(())
+    }
+    fn out_len(&self) -> usize {
+        self.0.out_len()
+    }
+    fn reset_dict(&mut self) {}
+    fn copy_slice(&mut self, _bytes: &[u8]) {}
+    type Cur<'a>
+        = &'a mut W
+    where
+        Self: 'a;
+    fn cursor(&mut self, _target: usize) -> Self::Cur<'_> {
+        &mut *self.0
+    }
+}
 
 /// `DIST_SPECIAL_INDEX[i]` / `DIST_SPECIAL_END[i]` give the reverse-tree
 /// probability range that models slot `DIST_MODEL_START + i`.
@@ -96,6 +130,39 @@ pub(crate) struct Engine {
     /// A `Vec` (not a `Box`), so the walk can hold a raw pointer to the
     /// rows across `&mut self` calls (a `Box` is retagged as unique).
     literal_probs: Vec<[u16; LIT_ROW]>,
+}
+
+impl Clone for Engine {
+    /// The tail-zone projection's freeze: every mutable field copied (the
+    /// adaptive tables, the LZ state machine, the reps, the pending-carry
+    /// state) — the projection runs against `self` and the freeze over-
+    /// writes it afterwards (the C reference's `LzmaDec_TryDummy` runs a
+    /// const-copy of the state instead).
+    fn clone(&self) -> Self {
+        Self {
+            lc_bits: self.lc_bits,
+            lp_mask: self.lp_mask,
+            pos_mask: self.pos_mask,
+            pos: self.pos,
+            state: self.state,
+            reps: self.reps,
+            end_marker: self.end_marker,
+            match_remain_len: self.match_remain_len,
+            match_remain_dist: self.match_remain_dist,
+            is_match: self.is_match,
+            is_rep: self.is_rep,
+            is_rep0: self.is_rep0,
+            is_rep1: self.is_rep1,
+            is_rep2: self.is_rep2,
+            is_rep0_long: self.is_rep0_long,
+            dist_slots: self.dist_slots,
+            dist_special: self.dist_special,
+            dist_align: self.dist_align,
+            len: self.len.clone(),
+            rep_len: self.rep_len.clone(),
+            literal_probs: self.literal_probs.clone(),
+        }
+    }
 }
 
 impl Engine {
@@ -279,21 +346,56 @@ impl Engine {
             ));
         }
         // After the carry copy, `Hot` reads its tail as the literal context.
+        // The loop runs on the walk's own bound alone: the reference
+        // decoder's `buf < bufLimit` condition does NOT end the walk at the
+        // tail — there a flush-slack symbol can pull zero bytes and finish
+        // the output from the register alone (their tail-zone loop runs on
+        // `dicPos < limit` alone), so the exit decision rides the probe's
+        // crossing test below, not a cursor check.
         while w.out_len() < target_len {
             w.ensure_room();
             rc.guard();
-            // The round-9 tail guard: at the symbol's start, before any
-            // bit matters, the reference check fires — the chunk's packed
-            // bytes must still cover this symbol's range reads (7zz's
-            // dummy-symbol projection at the input tail: the symbol whose
-            // reads would run past the chunk's packed bytes is rejected
-            // before its writes, so the delivered prefix stops where
-            // 7zz's run stops). The emitted prefix is exactly what landed;
-            // the round-8 flush shape keeps it.
-            if rc.over_read() {
-                return Err(XzippyError::backend(
-                    "range decoder exhausted the chunk's packed bytes",
-                ));
+            // The tail-zone dummy projection (the C reference's
+            // `LzmaDec_TryDummy`): with fewer than `LZMA_REQUIRED_INPUT_MAX`
+            // (= 20) chunk bytes left, every symbol is projected READ-ONLY
+            // first — the engine state is frozen and overwritten with the
+            // freeze either way (their TryDummy runs a const copy of the
+            // state), the rc rides a taken copy. A projection that crosses
+            // the chunk's packed end never decodes: the walk ends cleanly
+            // and the caller's chunk-level NEEDS_MORE rule refuses.
+            if rc.tail_left() < TAIL_ZONE {
+                // The probe runs on a CLONE of the walk's coder (the
+                // native `Rc` and the lazippy wraps copy now: every
+                // field packs); the walk's own rc stays untouched. The
+                // engine freeze overwrites the state afterwards — the
+                // projection's probability/reps mutations get discarded —
+                // the C reference's `LzmaDec_TryDummy` runs a const state
+                // copy exactly the same way.
+                let frozen = self.clone();
+                let mut probe_rc = rc.clone();
+                probe_rc.clear_over_read();
+                let rejected = {
+                    let mut hp = Hot {
+                        state: h.state,
+                        pos: h.pos,
+                        prev: h.prev,
+                    };
+                    let mut shadow = ShadowWindow(w);
+                    let run = self.project_one(&mut probe_rc, &mut shadow, target_len, &mut hp);
+                    run.is_err() || probe_rc.over_read()
+                };
+                *self = frozen;
+                if std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "1") {
+                    eprintln!(
+                        "[xzippy-probe] out={} tail_left={} rejected={}",
+                        w.out_len(),
+                        rc.tail_left(),
+                        rejected
+                    );
+                }
+                if rejected {
+                    break;
+                }
             }
             let pos_state = h.pos & self.pos_mask;
             let bit = rc.bit(&mut self.is_match[h.state][pos_state]);
@@ -323,6 +425,39 @@ impl Engine {
         Ok(())
     }
 
+    /// The one-symbol read-only projection (the C reference's
+    /// `LzmaDec_TryDummy` shape): runs the next symbol's full decode path
+    /// against a shadow window (the writes no-op) on the caller's taken rc
+    /// copy, within the caller-frozen engine state — the probabilities and
+    /// the reps mutate during the run and the freeze overwrites them. The
+    /// mid-symbol over-read guards count as the projection's reject (a
+    /// symbol whose reads cross the chunk's packed end projects to their
+    /// `DUMMY_INPUT_EOF`).
+    fn project_one<C: Walks, W: Window>(
+        &mut self,
+        rc: &mut C,
+        w: &mut W,
+        target_len: usize,
+        h: &mut Hot,
+    ) -> XzippyResult<()> {
+        let pos_state = h.pos & self.pos_mask;
+        let bit = rc.bit(&mut self.is_match[h.state][pos_state]);
+        if bit == 0 {
+            self.decode_literal::<C, W>(rc, w, h)
+        } else {
+            let rep_bit = rc.bit(&mut self.is_rep[h.state]);
+            if rep_bit == 0 {
+                // The projection never lands the end-marker's delivered
+                // state: their dummy reports the marker class to the walk
+                // boundary, and the freeze discards it here anyway.
+                self.decode_match::<C, W>(rc, w, pos_state, h, target_len)?;
+            } else {
+                self.decode_rep_match::<C, W>(rc, w, pos_state, h, target_len)?;
+            }
+            Ok(())
+        }
+    }
+
     #[inline(always)]
     fn decode_literal<C: Walks, W: Window>(
         &mut self,
@@ -346,16 +481,11 @@ impl Engine {
             h.state -= if h.state < 10 { 3 } else { 6 };
             rc.matched_literal(&mut self.literal_probs[sub], match_byte) as u8
         };
-        // The round-9 tail guard: this symbol's range reads crossed the
-        // chunk's packed bytes — the reference decoder's dummy projection
-        // rejects the symbol before its writes (the +1-byte rows), so the
-        // engine refuses before the literal lands; the delivered prefix is
-        // exactly what the reference run wrote.
-        if rc.over_read() {
-            return Err(XzippyError::backend(
-                "range decoder exhausted the chunk's packed bytes",
-            ));
-        }
+        // The r9 pre-write guard is retired (the round-11 C1 pass-3): the
+        // reference's real loop lands an in-symbol crossing's write (their
+        // batch mechanics feed the fixed ≥ 20-byte reach); the zone's
+        // dummy projection is the walk's only pre-write gate, and the walk
+        // boundary (the probe’s crossing test + the NEEDS_MORE rule) ends the run.
         w.push_literal(byte);
         h.prev = byte;
         h.pos += 1;
@@ -403,14 +533,7 @@ impl Engine {
         if dist == END_MARKER_DIST {
             return Ok(true);
         }
-        // The round-9 tail guard (match writes): the symbol's reads crossed
-        // the chunk's end — refuse before the window's repeat, as the
-        // reference dummy projection does.
-        if rc.over_read() {
-            return Err(XzippyError::backend(
-                "range decoder exhausted the chunk's packed bytes",
-            ));
-        }
+        // The r9 pre-write guard retired (as decode_literal's).
         self.reps[0] = dist;
         // The chunk-boundary clamp (the round-10 C1 stop rule): the
         // reference decoder stops the LZMA2 chunk walk at the chunk's own
@@ -474,12 +597,7 @@ impl Engine {
 
         h.state = if lit { 8 } else { 11 };
         let len = self.rep_len.decode(pos_state, rc);
-        // The round-9 tail guard (rep-match writes): as decode_match's.
-        if rc.over_read() {
-            return Err(XzippyError::backend(
-                "range decoder exhausted the chunk's packed bytes",
-            ));
-        }
+        // The r9 pre-write guard retired (as decode_literal's).
         // The chunk-boundary clamp (as decode_match's): the crossing rep
         // writes the prefix into this chunk and carries the rest.
         let end = w.out_len() + len as usize;
@@ -510,6 +628,7 @@ struct Hot {
 
 // ── Length + distance models ─────────────────────────────────────────────────
 
+#[derive(Clone)]
 struct LengthCoder {
     choice: [u16; 2],
     low: [[u16; LOW_SYMBOLS]; POS_STATES_MAX],
@@ -658,8 +777,8 @@ mod walk_tests {
 
     fn trio<'a>(rng: &mut Rng, bytes: &'a [u8]) -> Trio<'a> {
         let mut n = Rc::new(bytes).unwrap();
-        let mut f = LazippyWalks::<true>(RangeDecoder::new(bytes).unwrap());
-        let mut c = LazippyWalks::<false>(RangeDecoder::new(bytes).unwrap());
+        let mut f = LazippyWalks::<true>::fanout(RangeDecoder::new(bytes).unwrap(), bytes.len());
+        let mut c = LazippyWalks::<false>::fanout(RangeDecoder::new(bytes).unwrap(), bytes.len());
         for _ in 0..rng.below(48) {
             let p = rng.prob();
             let (mut a, mut b, mut d) = (p, p, p);
@@ -671,9 +790,9 @@ mod walk_tests {
     }
 
     fn same(t: &Trio, what: &str, case: usize) {
-        let c = (t.2 .0.range(), t.2 .0.code(), t.2 .0.consumed());
+        let c = (t.2.rc.range(), t.2.rc.code(), t.2.rc.consumed());
         assert_eq!(t.0.regs(), c, "{what} case {case}: native coder");
-        let f = (t.1 .0.range(), t.1 .0.code(), t.1 .0.consumed());
+        let f = (t.1.rc.range(), t.1.rc.code(), t.1.rc.consumed());
         assert_eq!(f, c, "{what} case {case}: fan-out coder");
     }
 
@@ -750,8 +869,8 @@ mod walk_tests {
         let mut engine = Engine::new(93).unwrap();
         let mut out = Vec::new();
         let mut w = super::super::window::RingWindow::new(&mut out, 1 << 16);
-        let mut rc = LazippyWalks::<true>(RangeDecoder::new(&bytes).unwrap());
+        let mut rc = LazippyWalks::<true>::fanout(RangeDecoder::new(&bytes).unwrap(), bytes.len());
         let _ = engine.decode_chunk(&mut rc, &mut w, 64);
-        assert!(rc.0.consumed() > 5, "fan-out coder not written back");
+        assert!(rc.rc.consumed() > 5, "fan-out coder not written back");
     }
 }

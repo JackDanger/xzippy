@@ -235,8 +235,9 @@ pub fn decode_lzma1_streaming<W: std::io::Write>(
     engine.set_window_pos(0);
     // The LZMA1 rc stream starts with its own 5-byte rc-init block
     // (0x00 + 4 code bytes), which RangeDecoder::new validates and skips.
-    let mut rc = rc::LazippyWalks::<true>(
+    let mut rc = rc::LazippyWalks::<true>::fanout(
         lazippy::range_coder::decoder::RangeDecoder::new(input).map_err(XzippyError::backend)?,
+        input.len(),
     );
     let mut w = window::StreamingWindow::new(out, dict_len);
     let result = engine.decode_chunk(&mut rc, &mut w, out_len);
@@ -436,6 +437,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 bound_cut = true;
             }
             engine.set_window_pos(window_pos);
+            let out_before = w.out_len();
             let (consumed, residual, chunk_len, folded) = match WALK {
                 NATIVE => {
                     padded.clear();
@@ -460,7 +462,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 }
                 FANOUT => {
                     let rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
-                    let mut rc = rc::LazippyWalks::<true>(rc);
+                    let mut rc = rc::LazippyWalks::<true>::fanout(rc, chunk.len());
                     engine.decode_chunk(&mut rc, w, target)?;
                     (
                         rc::Walks::consumed(&rc),
@@ -471,7 +473,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 }
                 _ => {
                     let rc = RangeDecoder::new(chunk).map_err(map_lazippy_error)?;
-                    let mut rc = rc::LazippyWalks::<false>(rc);
+                    let mut rc = rc::LazippyWalks::<false>::fanout(rc, chunk.len());
                     engine.decode_chunk(&mut rc, w, target)?;
                     (
                         rc::Walks::consumed(&rc),
@@ -504,6 +506,20 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
             if !cut_short && !hit_marker && residual != 0 {
                 return Err(XzippyError::backend(
                     "corrupted LZMA2 chunk: range coder stream-end state is not zero",
+                ));
+            }
+            // The caller-level NEEDS_MORE rule (the C reference's own
+            // Lzma2Dec_DecodeToDic: `NEEDS_MORE_INPUT` with `packSize == 0`
+            // breaks the chunk loop into its error state): the walk ended
+            // cleanly with the chunk's packed bytes drained but the chunk's
+            // declared output short — the input-exhaustion refusal fires
+            // regardless of the range state, so a digest-less member's
+            // benign-looking in-tail corruption still refuses (the round-11
+            // C1 stop-point shape; delivered bytes stay landed).
+            if !cut_short && !hit_marker && w.out_len() - out_before < unpacked {
+                return Err(XzippyError::backend(
+                    "corrupted input data (LZMA2:1) — chunk's packed bytes exhausted before \
+                     its declared output",
                 ));
             }
             // The last chunk's trailing-fold rule (the round-10 C2 row):
