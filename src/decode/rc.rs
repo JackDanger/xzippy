@@ -450,11 +450,11 @@ impl<const PADDED: bool> Walks for Rc<'_, PADDED> {
             r.norm();
             direct_step(&mut r.range, &mut r.code, &mut result);
         }
-        // lazippy's shipped direct-bits path parks the cursor at the end
-        // once it reads into the padding; mirror it so `consumed` agrees.
-        if r.cur > r.end {
-            r.cur = r.end;
-        }
+        // The pad-pulled cursor stays unclamped (matching lazippy's
+        // round-13 write-back): a read past the chunk's end leaves `cur >
+        // end` visible for the tail-zone probe's `reads_past_chunk_end`
+        // boundary, and the arithmetic agrees with the lazippy arm so the
+        // walk-level differential holds across padded test streams.
         r.store(self);
         result
     }
