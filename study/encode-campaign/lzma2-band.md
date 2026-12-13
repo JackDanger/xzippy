@@ -779,3 +779,38 @@ column's stride; the residual's per-event cost rows need a deeper
 structural shape (the parse state's own packing/restructure, the
 candidate set the S19 rows named), not cheap layout rows. Landed as the
 campaign's last no-go row of this slice.
+
+## S22 — the target-cpu=native row: no-go; the cheap-flag class closed (2026-12-13)
+
+`RUSTFLAGS="-C target-cpu=native"` (Neoverse-V1), the same nci cell:
+
+| build | nci wall (1 rep, gated) | bytes |
+|---|---:|---:|
+| the default release | 5.34–5.46 | 2,150,198 |
+| target-cpu=native | 6.9850 s | 2,150,198 |
+
+Byte rows bit-exact ✓; the wall = +25% (the autovectorizer's own cost on
+this loop mix) — **no-go**, the second build-flag candidate measured
+after the S20 LTO row. Cheap-flag class = closed: the flags do not carry
+the 7zz-class delta.
+
+### The campaign's closing summary (the honest state)
+
+| leg | bound | landed | verdict |
+|---|---:|---:|---|
+| encode geomean | ≤ 1.15 | **1.221** (from 1.337) | not met |
+| the worst rows | ≤ 1.5 | **1.54 / 1.51** (from 2.97/2.66; six members in band) | not met |
+| decode walls | not worse | **0.833 geomean, ours faster** | met |
+| the ratio's band change | the honest named row | **1.0007 parity** (the flip's consequence) | named in the receipt |
+
+- The found segment (the P02b parse's own threshold semantics) aligned
+  via the fb=32 flip: the landed state = ours' walk/parse at twin parity
+  (the S18 rows); the campaign's own 2× worst-band class halved.
+- The residual honestly bounded: the last ~1.10–1.5 class rides the
+  competitor's own build quality (the S20/S22 rows: our LTO/native = the
+  same class; the twin-vs-7zz delta = the same 1.10–1.14) plus the
+  `next_symbol`/`price_position` spill-state's own structural work (the
+  S19's named next candidate — a deep slice, out of this campaign's
+  bounded scope).
+- Every landed state rode PRs (#28/#29/#33/#34/#35/#36/#37 xzippy, #47
+  lazippy), the CI green per merge, the byte rows bit-exact per gate.
