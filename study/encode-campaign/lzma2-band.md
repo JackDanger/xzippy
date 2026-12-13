@@ -737,3 +737,23 @@ Rows: `/tmp/enc-final.chain.log`, the twin's probe rows in this
 section's table (the perf-probe calls with their own counts), our
 counter rows (the [enc-attr] print's own values), the census's own
 walls for the members (the S17 table).
+
+## S20 — the LTO no-go row (2026-12-13)
+
+`[profile.release] lto="fat" codegen-units=1` (the sandbox build from
+`/tmp/lazippier` at main `744f6ee` + lazippy at its merged main), the
+same nci cells:
+
+| build | nci wall (1 rep) | bytes |
+|---|---:|---:|
+| the default release | 5.34–5.46 (the wall rows) | 2,150,198 |
+| the LTO build | 5.6021 s | 2,150,198 |
+
+The byte rows bit-exact (2,150,198 == 2,150,198 ✓); the wall class
+unchanged (5.60 vs 5.34–5.46 = inside ±5% scatter). The residual gap to
+the 7zz cell (nci ours 5.40 vs 7zz 4.91 = 1.10) matches the
+twin-vs-7zz's own delta (5.54/4.86 = 1.14, the S13 rows) — i.e. the gap
+rides the competitor build's own quality (7zz's LTO/PGO state), not our
+engine's arithmetic. The LTO row = **NO-GO** (no wall win); the next
+candidate's set = the 7zz-class build's segmentation (PGO state) or the
+engine's own spill-state work, both named in the S19 rows.
