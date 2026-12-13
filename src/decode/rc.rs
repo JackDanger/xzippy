@@ -33,7 +33,12 @@ const OFF: u32 = (1u32 << 5).wrapping_sub(1).wrapping_sub(1 << 11);
 pub(crate) const LIT_ROW: usize = 0x400;
 
 /// The tree walks the LZMA engine needs from a range decoder.
-pub(crate) trait Walks: Sized {
+///
+/// `Clone`: the engine's tail-zone dummy projection (the round-11 C1
+/// shape) runs the probe on a `clone()` of the walk's coder — the
+/// original walks untouched (their `LzmaDec_TryDummy` equivalent) —
+/// and both walks pack into copies since the round-11 field plan.
+pub(crate) trait Walks: Clone {
     /// Move the coder into a frame-local value (left behind: a placeholder).
     fn take(&mut self) -> Self;
     /// Write a frame-local value back.
@@ -54,6 +59,13 @@ pub(crate) trait Walks: Sized {
     fn direct(&mut self, count: u32) -> u32;
     /// Bytes consumed, including the 5-byte header.
     fn consumed(&self) -> usize;
+    /// The chunk's packed bytes left to the end (`end - cur`): the
+    /// reference decoder's tail-zone measure (`inSize < 20` gates its
+    /// per-symbol dummy projection). `usize::MAX` for the walks without
+    /// cursor accounting (never in the zone).
+    fn tail_left(&self) -> usize {
+        usize::MAX
+    }
     /// A normalization already read at or past the chunk's end: the
     /// reference decoder refuses the chunk at the next symbol boundary
     /// (the round-9 tail-parity guard). `false` for the bounds-checked
@@ -61,6 +73,11 @@ pub(crate) trait Walks: Sized {
     fn over_read(&self) -> bool {
         false
     }
+    /// Clear the sticky over-read flag on a probe copy: the tail-zone
+    /// dummy projection's reject test must run per-symbol fresh (the C
+    /// reference's TryDummy re-initializes its local state every call),
+    /// while the walk's own flag stays sticky for its r9 guard.
+    fn clear_over_read(&mut self) {}
     /// The residual range-code register (the stream-end state check's
     /// input; the natural end verifies it like the reference decoder's
     /// finish rule).
@@ -446,6 +463,16 @@ impl<const PADDED: bool> Walks for Rc<'_, PADDED> {
     }
 
     #[inline(always)]
+    fn tail_left(&self) -> usize {
+        (self.end as usize).saturating_sub(self.cur as usize)
+    }
+
+    #[inline(always)]
+    fn clear_over_read(&mut self) {
+        self.over_read = false;
+    }
+
+    #[inline(always)]
     fn residual(&self) -> u32 {
         self.code
     }
@@ -509,12 +536,20 @@ impl<const PADDED: bool> Rc<'_, PADDED> {
 
 /// The engine over lazippy's public `RangeDecoder` walks: `FAN` selects the
 /// child fan-out walks (`true`) or one `decode_bit` per level (`false`).
-pub(crate) struct LazippyWalks<'a, const FAN: bool>(pub(crate) RangeDecoder<'a>);
+/// `end` = the chunk's packed length, for [`Walks::tail_left`] (the native
+/// [`Rc`]'s own `end` exists only there).
+#[derive(Clone, Copy)]
+pub(crate) struct LazippyWalks<'a, const FAN: bool> {
+    pub(crate) rc: RangeDecoder<'a>,
+    end: usize,
+}
 
 impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
     fn take(&mut self) -> Self {
         let parked = RangeDecoder::new(&PARKED).expect("5-byte zero header is a valid coder");
-        Self(std::mem::replace(&mut self.0, parked))
+        let this = std::mem::replace(&mut self.rc, parked);
+        let end = std::mem::replace(&mut self.end, PARKED.len());
+        Self { rc: this, end }
     }
 
     fn put(&mut self, local: Self) {
@@ -522,19 +557,29 @@ impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
     }
 
     #[inline(always)]
+    fn tail_left(&self) -> usize {
+        self.end.saturating_sub(self.rc.consumed())
+    }
+
+    #[inline(always)]
+    fn clear_over_read(&mut self) {
+        self.rc.reset_over_read();
+    }
+
+    #[inline(always)]
     fn bit(&mut self, p: &mut u16) -> u32 {
-        self.0.decode_bit(p)
+        self.rc.decode_bit(p)
     }
 
     #[inline(always)]
     fn literal(&mut self, row: &mut [u16; LIT_ROW]) -> u32 {
         if FAN {
-            self.0.decode_literal_fanout(row)
+            self.rc.decode_literal_fanout(row)
         } else {
             let probs = &mut row[..0x300];
             let mut symbol = 1usize;
             while symbol < 0x100 {
-                symbol = (symbol << 1) | self.0.decode_bit(&mut probs[symbol]) as usize;
+                symbol = (symbol << 1) | self.rc.decode_bit(&mut probs[symbol]) as usize;
             }
             symbol as u32 - 0x100
         }
@@ -543,7 +588,7 @@ impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
     #[inline(always)]
     fn matched_literal(&mut self, row: &mut [u16; LIT_ROW], match_byte: u32) -> u32 {
         if FAN {
-            self.0.decode_matched_literal_fanout(row, match_byte)
+            self.rc.decode_matched_literal_fanout(row, match_byte)
         } else {
             let probs = &mut row[..0x300];
             let mut match_byte = match_byte;
@@ -553,7 +598,7 @@ impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
                 match_byte <<= 1;
                 let match_bit = match_byte & offset;
                 let bit = self
-                    .0
+                    .rc
                     .decode_bit(&mut probs[(offset + match_bit + symbol as u32) as usize]);
                 symbol = (symbol << 1) | bit as usize;
                 offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
@@ -565,48 +610,57 @@ impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
     #[inline(always)]
     fn tree<const N: usize>(&mut self, probs: &mut [u16; N]) -> u32 {
         if FAN {
-            self.0.decode_tree_fanout::<N, false>(probs)
+            self.rc.decode_tree_fanout::<N, false>(probs)
         } else {
-            self.0.decode_bit_tree(probs)
+            self.rc.decode_bit_tree(probs)
         }
     }
 
     #[inline(always)]
     fn align(&mut self, probs: &mut [u16; 16]) -> u32 {
         if FAN {
-            self.0.decode_tree_fanout::<16, true>(probs)
+            self.rc.decode_tree_fanout::<16, true>(probs)
         } else {
-            self.0.decode_reverse_bit_tree(probs)
+            self.rc.decode_reverse_bit_tree(probs)
         }
     }
 
     #[inline(always)]
     fn reverse_at(&mut self, probs: &mut [u16; 256], base: usize, bits: u32) -> u32 {
         if FAN {
-            self.0.decode_reverse_fanout_at(probs, base, bits)
+            self.rc.decode_reverse_fanout_at(probs, base, bits)
         } else {
-            self.0
+            self.rc
                 .decode_reverse_bit_tree(&mut probs[base..base + (1usize << bits)])
         }
     }
 
     #[inline(always)]
     fn direct(&mut self, count: u32) -> u32 {
-        self.0.decode_direct_bits(count)
+        self.rc.decode_direct_bits(count)
     }
 
     fn consumed(&self) -> usize {
-        self.0.consumed()
+        self.rc.consumed()
     }
 
     #[inline(always)]
     fn over_read(&self) -> bool {
-        self.0.over_read()
+        self.rc.over_read()
     }
 
     #[inline(always)]
     fn residual(&self) -> u32 {
-        self.0.code()
+        self.rc.code()
+    }
+}
+
+impl<'a, const FAN: bool> LazippyWalks<'a, FAN> {
+    /// A wrapper over lazippy's `RangeDecoder` carrying the chunk's packed
+    /// length for [`Walks::tail_left`] (the native [`Rc`] keeps its own
+    /// `end` cursor).
+    pub(crate) fn fanout(rc: RangeDecoder<'a>, end: usize) -> Self {
+        Self { rc, end }
     }
 }
 
@@ -655,7 +709,8 @@ mod grid {
                 }
             });
             let f = time(|| {
-                let mut $rc = LazippyWalks::<true>(RangeDecoder::new($bytes).unwrap());
+                let mut $rc =
+                    LazippyWalks::<true>::fanout(RangeDecoder::new($bytes).unwrap(), $bytes.len());
                 for _ in 0..CALLS {
                     black_box($body);
                 }
