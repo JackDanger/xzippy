@@ -390,9 +390,11 @@ impl Engine {
                 // whose trailing register is below TOP with no chunk bytes
                 // left stops the walk there (their `return DUMMY_INPUT_EOF`
                 // past `bufLimit`), even when no symbol bit reached the end.
-                let rejected = rejected || probe_rc.range_now() < TOP && probe_rc.tail_left() == 0;
+                let rejected = rejected
+                    || probe_rc.reads_past_chunk_end()
+                    || probe_rc.range_now() < TOP && probe_rc.tail_left() == 0;
                 *self = frozen;
-                if std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "1") {
+                if std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "1" || v == "2") {
                     eprintln!(
                         "[xzippy-probe] out={} tail_left={} rejected={} probe_bytes={} ofmax={} code_before={:08x} range_before={} hstate={} pos={} reps={:?} ism={} isr={}",
                         w.out_len(),
@@ -409,6 +411,7 @@ impl Engine {
                         self.is_rep[h.state]
                     );
                 }
+                probe_tables(self, h.state, h.pos & self.pos_mask);
                 if rejected {
                     break;
                 }
@@ -483,7 +486,9 @@ impl Engine {
                 let run = self.project_one(&mut probe_rc, &mut shadow, h.pos, &mut hp);
                 run.is_err() || probe_rc.over_read()
             };
-            let rejected = rejected || probe_rc.range_now() < TOP && probe_rc.tail_left() == 0;
+            let rejected = rejected
+                || probe_rc.reads_past_chunk_end()
+                || probe_rc.range_now() < TOP && probe_rc.tail_left() == 0;
             *self = frozen;
             if rejected {
                 return Ok(false);
@@ -603,6 +608,7 @@ impl Engine {
 
         let dist_state = dist_state_for(len);
         let slot = rc.tree::<DIST_SLOTS>(&mut self.dist_slots[dist_state]);
+        probe_stage(rc, "match/slot");
 
         let mut dist: u32;
         if (slot as usize) < DIST_MODEL_START {
@@ -617,9 +623,13 @@ impl Engine {
                 // `DIST_SPECIAL_END - DIST_SPECIAL_INDEX == 1 << limit`.
                 debug_assert_eq!(DIST_SPECIAL_END[column] - lo, 1 << limit);
                 dist += rc.reverse_at(&mut self.dist_special, lo, limit);
+                probe_stage(rc, "match/footer");
             } else {
+                probe_stage(rc, "match/pre-direct");
                 dist += rc.direct(limit - ALIGN_BITS as u32) << ALIGN_BITS;
+                probe_stage(rc, "match/direct");
                 dist += rc.align(&mut self.dist_align);
+                probe_stage(rc, "match/align");
             }
         }
 
@@ -710,6 +720,89 @@ impl Engine {
     }
 }
 
+/// The stage trace of the tail-zone projection's sub-branches (the round-13
+/// fork hunt's read-tally): env `XZIPPY_TRACE_PROBE=2` prints the
+/// consumed/tail registers at each tree boundary of the projected symbol,
+/// mirroring the C instrument's `[rd]` per-read transcript.
+#[inline(always)]
+fn probe_stage<C: Walks>(rc: &C, tag: &str) {
+    if std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "2") {
+        eprintln!(
+            "[pr] {} consumed={} tl={} ofmax={} rng={} code={:08x}",
+            tag,
+            rc.consumed(),
+            rc.tail_left(),
+            rc.reads_past_chunk_end(),
+            rc.range_now(),
+            rc.residual()
+        );
+    }
+}
+
+/// The fork-symbol's adaptive tables in the C's `GET_PROBS` order (the
+/// round-13 python replay's inputs): printed before each tail-zone
+/// projection when `XZIPPY_TRACE_PROBE=2`.
+fn probe_tables(engine: &Engine, state: usize, pos_state: usize) {
+    if !std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "2") {
+        return;
+    }
+    let mut s = String::with_capacity(4096);
+    s.push_str("[tables]");
+    for p in engine.is_match[state] {
+        s.push_str(&format!(" {}", p));
+    }
+    for &p in &engine.is_rep {
+        s.push_str(&format!(" {}", p));
+    }
+    for &p in &engine.is_rep0 {
+        s.push_str(&format!(" {}", p));
+    }
+    for row in &engine.is_rep0_long {
+        for &p in row {
+            s.push_str(&format!(" {}", p));
+        }
+    }
+    for &p in &engine.is_rep1 {
+        s.push_str(&format!(" {}", p));
+    }
+    for &p in &engine.is_rep2 {
+        s.push_str(&format!(" {}", p));
+    }
+    for row in &engine.dist_slots {
+        for &p in row {
+            s.push_str(&format!(" {}", p));
+        }
+    }
+    for &p in &engine.dist_special[..124] {
+        s.push_str(&format!(" {}", p));
+    }
+    for &p in &engine.dist_align {
+        s.push_str(&format!(" {}", p));
+    }
+    s.push_str(&format!(
+        " | choice {} {} |",
+        engine.len.choice[0], engine.len.choice[1]
+    ));
+    for row in &engine.len.low {
+        for &p in row {
+            s.push_str(&format!(" {}", p));
+        }
+    }
+    for row in &engine.len.mid {
+        for &p in row {
+            s.push_str(&format!(" {}", p));
+        }
+    }
+    for &p in &engine.len.high {
+        s.push_str(&format!(" {}", p));
+    }
+    s.push_str(&format!(
+        " ==match={} rep={} state={} ps={}",
+        engine.is_match[state][pos_state], engine.is_rep[state], state, pos_state
+    ));
+    eprintln!("{}", s);
+}
+
 /// The per-symbol decoder state, held in locals for a whole chunk.
 struct Hot {
     state: usize,
@@ -753,14 +846,17 @@ impl LengthCoder {
         if rc.bit(&mut self.choice[0]) == 0 {
             let low = &mut self.low[pos_state];
             let v = rc.tree::<LOW_SYMBOLS>(low);
+            probe_stage(rc, "len/low");
             return v + MATCH_LEN_MIN as u32;
         }
         if rc.bit(&mut self.choice[1]) == 0 {
             let mid = &mut self.mid[pos_state];
             let v = rc.tree::<MID_SYMBOLS>(mid);
+            probe_stage(rc, "len/mid");
             return v + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32;
         }
         let v = rc.tree::<HIGH_SYMBOLS>(&mut self.high);
+        probe_stage(rc, "len/high");
         v + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32 + MID_SYMBOLS as u32
     }
 }
