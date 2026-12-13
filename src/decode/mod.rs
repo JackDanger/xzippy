@@ -436,7 +436,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 bound_cut = true;
             }
             engine.set_window_pos(window_pos);
-            let (consumed, residual, chunk_len) = match WALK {
+            let (consumed, residual, chunk_len, folded) = match WALK {
                 NATIVE => {
                     padded.clear();
                     padded.extend_from_slice(chunk);
@@ -455,6 +455,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                         rc::Walks::consumed(&rc),
                         rc::Walks::residual(&rc),
                         chunk.len(),
+                        rc::Walks::folded_end(&mut rc),
                     )
                 }
                 FANOUT => {
@@ -465,6 +466,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                         rc::Walks::consumed(&rc),
                         rc::Walks::residual(&rc),
                         chunk.len(),
+                        0,
                     )
                 }
                 _ => {
@@ -475,6 +477,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                         rc::Walks::consumed(&rc),
                         rc::Walks::residual(&rc),
                         chunk.len(),
+                        0,
                     )
                 }
             };
@@ -502,6 +505,32 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 return Err(XzippyError::backend(
                     "corrupted LZMA2 chunk: range coder stream-end state is not zero",
                 ));
+            }
+            // The last chunk's trailing-fold rule (the round-10 C2 row):
+            // the second-to-last pack byte lies INSIDE the last chunk, and
+            // the walk can leave it unconsumed (the encoder's flush makes
+            // it don't-care). The reference decoder's finish rule folds ONE
+            // trailing normalize at the stream end — a flip in that byte
+            // folds a nonzero trailing state (refused) where the pristine
+            // tail folds to zero. Only the terminator-adjacent chunk runs
+            // it: the byte after the stream's final chunk is 0x00 by
+            // definition, so the zero-pad read matches the real stream.
+            if !cut_short
+                && !hit_marker
+                && residual == 0
+                && folded != 0
+                && pos < input.len()
+                && input[pos] == 0
+            {
+                return Err(XzippyError::backend(
+                    "corrupted LZMA2 chunk: range coder trailing end state is not zero",
+                ));
+            }
+            if std::env::var("XZIPPY_TRACE_CHUNKEND").is_ok_and(|v| v == "1") {
+                eprintln!(
+                    "[xzippy-chunkend] consumed={consumed} chunk_len={chunk_len} residual={residual} folded={folded} cut_short={cut_short} hit_marker={hit_marker} next0={}",
+                    pos < input.len() && input[pos] == 0
+                );
             }
         } else if control > 0x02 {
             return Err(XzippyError::backend(format!(

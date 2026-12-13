@@ -71,6 +71,13 @@ pub(crate) struct Engine {
     state: u8,
     reps: [u32; REPS],
     end_marker: bool,
+    /// A match copy clamped at the chunk's declared output boundary (the
+    /// round-10 C1 stop rule): the reference decoder stops the LZMA2 chunk
+    /// walk at the chunk's own unpacked size and carries the copy's
+    /// remainder (`remainLen`) into the next chunk's start — the carry
+    /// writes without any range-code reads there. Length 0 = no carry.
+    match_remain_len: usize,
+    match_remain_dist: usize,
 
     is_match: [[u16; POS_STATES_MAX]; STATES],
     is_rep: [u16; STATES],
@@ -122,6 +129,8 @@ impl Engine {
             state: 0,
             reps: [0; REPS],
             end_marker: false,
+            match_remain_len: 0,
+            match_remain_dist: 0,
             is_match: fresh2(),
             is_rep: fresh(),
             is_rep0: fresh(),
@@ -139,7 +148,9 @@ impl Engine {
 
     /// Reset the probability model, state machine and reps — the LZMA2
     /// "reset state" chunk semantics (control `0xA0-0xBF`). The lc/lp/pb
-    /// props carry over.
+    /// props carry over, and a clamped match copy's remainder carries with
+    /// them: the reference decoder's `remainLen` is LZ-stream state, not
+    /// chunk state..
     pub(crate) fn reset(&mut self) {
         self.state = 0;
         self.reps = [0; REPS];
@@ -220,6 +231,24 @@ impl Engine {
         w: &mut W,
         target_len: usize,
     ) -> XzippyResult<()> {
+        // The clamped match copy's remainder writes FIRST at this chunk's
+        // start (the reference decoder's `remainLen` resume): a pure window
+        // copy, no range-code reads. The write hands the following literal
+        // its context (the `Hot` init reads the window's last byte), and
+        // when the copy outlives this chunk's budget the carry persists for
+        // the next chunk — the LZMA2 stop rule sizes the delivered prefix
+        // the way 7zz's run does.
+        if self.match_remain_len > 0 {
+            let free = target_len.saturating_sub(w.out_len());
+            let take = self.match_remain_len.min(free);
+            if take > 0 {
+                w.ensure_room();
+                w.repeat(self.match_remain_dist, take)
+                    .map_err(XzippyError::backend)?;
+                self.pos += take;
+            }
+            self.match_remain_len -= take;
+        }
         // The per-symbol state lives in locals for the whole chunk (the
         // probability stores through `self`'s tables would otherwise pin
         // it to memory), and the previous byte rides in a register: the
@@ -249,6 +278,7 @@ impl Engine {
                 "end-of-stream marker before the declared size",
             ));
         }
+        // After the carry copy, `Hot` reads its tail as the literal context.
         while w.out_len() < target_len {
             w.ensure_room();
             rc.guard();
@@ -272,7 +302,7 @@ impl Engine {
             } else {
                 let rep_bit = rc.bit(&mut self.is_rep[h.state]);
                 if rep_bit == 0 {
-                    if self.decode_match::<C, W>(rc, w, pos_state, h)? {
+                    if self.decode_match::<C, W>(rc, w, pos_state, h, target_len)? {
                         self.end_marker = true;
                         if w.out_len() < target_len {
                             return Err(XzippyError::backend(
@@ -282,7 +312,7 @@ impl Engine {
                         break;
                     }
                 } else {
-                    self.decode_rep_match::<C, W>(rc, w, pos_state, h)?;
+                    self.decode_rep_match::<C, W>(rc, w, pos_state, h, target_len)?;
                 }
                 // `prev` is only read while `state < 7`, and a match or rep
                 // leaves `state >= 7`: overwrite it so its old value is dead
@@ -339,6 +369,7 @@ impl Engine {
         w: &mut W,
         pos_state: usize,
         h: &mut Hot,
+        target_len: usize,
     ) -> XzippyResult<bool> {
         h.state = if h.state < LIT_STATES as usize { 7 } else { 10 };
         self.reps[3] = self.reps[2];
@@ -381,6 +412,23 @@ impl Engine {
             ));
         }
         self.reps[0] = dist;
+        // The chunk-boundary clamp (the round-10 C1 stop rule): the
+        // reference decoder stops the LZMA2 chunk walk at the chunk's own
+        // unpacked size — a match copy that would cross writes only the
+        // prefix and carries the rest in `remainLen`; the carry resumes at
+        // the next chunk's entry (no range-code reads there). The loop
+        // predicate leaves at least one byte free, so a crossing match
+        // always lands a prefix.
+        let end = w.out_len() + len as usize;
+        if end > target_len {
+            let take = target_len - w.out_len();
+            w.repeat(dist as usize, take)
+                .map_err(XzippyError::backend)?;
+            h.pos += take;
+            self.match_remain_len = end - target_len;
+            self.match_remain_dist = dist as usize;
+            return Ok(false);
+        }
         w.repeat(dist as usize, len as usize)
             .map_err(XzippyError::backend)?;
         h.pos += len as usize;
@@ -394,6 +442,7 @@ impl Engine {
         w: &mut W,
         pos_state: usize,
         h: &mut Hot,
+        target_len: usize,
     ) -> XzippyResult<()> {
         let s = h.state;
         let lit = s < LIT_STATES as usize;
@@ -430,6 +479,18 @@ impl Engine {
             return Err(XzippyError::backend(
                 "range decoder exhausted the chunk's packed bytes",
             ));
+        }
+        // The chunk-boundary clamp (as decode_match's): the crossing rep
+        // writes the prefix into this chunk and carries the rest.
+        let end = w.out_len() + len as usize;
+        if end > target_len {
+            let take = target_len - w.out_len();
+            w.repeat(self.reps[0] as usize, take)
+                .map_err(XzippyError::backend)?;
+            h.pos += take;
+            self.match_remain_len = end - target_len;
+            self.match_remain_dist = self.reps[0] as usize;
+            return Ok(());
         }
         w.repeat(self.reps[0] as usize, len as usize)
             .map_err(XzippyError::backend)?;
