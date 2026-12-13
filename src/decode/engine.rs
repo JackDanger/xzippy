@@ -26,7 +26,7 @@
 //! instantiation: the differential tests' reference and the A/B arm of the
 //! `dec_wall` instrument (`decode::decode_7z_single_bit_chain`).
 
-use super::rc::{Walks, LIT_ROW};
+use super::rc::{Walks, LIT_ROW, TOP};
 use super::window::Window;
 use lazippy::error::LazippyResult;
 #[cfg(test)]
@@ -374,6 +374,7 @@ impl Engine {
                 let frozen = self.clone();
                 let mut probe_rc = rc.clone();
                 probe_rc.clear_over_read();
+                let probe_before = probe_rc.consumed();
                 let rejected = {
                     let mut hp = Hot {
                         state: h.state,
@@ -384,13 +385,28 @@ impl Engine {
                     let run = self.project_one(&mut probe_rc, &mut shadow, target_len, &mut hp);
                     run.is_err() || probe_rc.over_read()
                 };
+                // The reference's TryDummy tail: after the symbol's own walk
+                // one more unconditional `NORMALIZE_CHECK` — a projection
+                // whose trailing register is below TOP with no chunk bytes
+                // left stops the walk there (their `return DUMMY_INPUT_EOF`
+                // past `bufLimit`), even when no symbol bit reached the end.
+                let rejected = rejected || probe_rc.range_now() < TOP && probe_rc.tail_left() == 0;
                 *self = frozen;
                 if std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "1") {
                     eprintln!(
-                        "[xzippy-probe] out={} tail_left={} rejected={}",
+                        "[xzippy-probe] out={} tail_left={} rejected={} probe_bytes={} ofmax={} code_before={:08x} range_before={} hstate={} pos={} reps={:?} ism={} isr={}",
                         w.out_len(),
                         rc.tail_left(),
-                        rejected
+                        rejected,
+                        probe_rc.consumed() - probe_before,
+                        probe_rc.reads_past_chunk_end(),
+                        rc.residual(),
+                        rc.range_now(),
+                        h.state,
+                        h.pos,
+                        self.reps,
+                        self.is_match[h.state][h.pos & self.pos_mask],
+                        self.is_rep[h.state]
                     );
                 }
                 if rejected {
@@ -467,6 +483,7 @@ impl Engine {
                 let run = self.project_one(&mut probe_rc, &mut shadow, h.pos, &mut hp);
                 run.is_err() || probe_rc.over_read()
             };
+            let rejected = rejected || probe_rc.range_now() < TOP && probe_rc.tail_left() == 0;
             *self = frozen;
             if rejected {
                 return Ok(false);
