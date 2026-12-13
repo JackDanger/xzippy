@@ -222,13 +222,32 @@ pub fn decode_7z_streaming<W: std::io::Write>(
 /// # Errors
 /// The walk's own errors; the caller's delivered prefix stays whatever
 /// the walk wrote before refusing.
+/// The LZMA1 window size normalization: 7zz's measured semantics
+/// (round-15 H1, the reference's own sub-4 KiB clamp).
+///
+/// The 5-byte coder props' dictionary field is taken as-is above the
+/// floor and clamped UP to `4096` when it is smaller — a zero field
+/// clamps too (the forged-props class: on a window that covers the
+/// stream's matches both 7zz builds accept `dict = 0`; on a stream with
+/// matches past the 4 KiB floor both reject, so the clamp reproduces
+/// both dispositions row-for-row). LZMA2 streams keep
+/// [`props_byte_to_dict_size`] (the chunk-prop byte).
+pub fn lzma1_window_size(raw: u32) -> XzippyResult<usize> {
+    let clamped = raw.max(LZMA_DICT_SIZE_MIN);
+    Ok(usize::try_from(clamped).unwrap_or(usize::MAX))
+}
+
+/// The reference's window floor: `LzmaDec` never sizes below 4096.
+pub const LZMA_DICT_SIZE_MIN: u32 = 4096;
+
 pub fn decode_lzma1_streaming<W: std::io::Write>(
     input: &[u8],
     props_byte: u8,
-    dict_len: usize,
+    raw_dict_len: usize,
     uncompressed_size: u64,
     out: &mut W,
 ) -> XzippyResult<()> {
+    let dict_len = lzma1_window_size(raw_dict_len as u32)?;
     let out_len = usize::try_from(uncompressed_size)
         .map_err(|_| XzippyError::backend1("LZMA uncompressed size does not fit this platform"))?;
     // The engine on the LZMA1 props space: the LZMA2-only `lc+lp <= 4`
