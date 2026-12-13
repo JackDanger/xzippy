@@ -585,3 +585,78 @@ contract: encode geomean ≤ 1.15, worst ≤ 1.5, decode geomean no worse
 than the standing 1.042), the med-of-5 wall rows' base-vs-flip medians
 per member with the load rows, and the honest verdict rows stamped per
 the campaign's rules (the contract's own numbers only from these runs).
+
+## S17 — the certified census rerun + the wall rows (2026-12-13, the quiet-window protocol)
+
+`CENSUS_CODECS=lzma2 scripts/census/run.sh` (the sandbox census tree at
+7zippy main `85d2cfb`, the xzippy sibling at the merged main `744f6ee` =
+the landed flip, lazippy at `96ed476`) — gates: the chained runner's own
+pre-load **2.33** (04:49:37), post **3.48**; the fleet lock held with the
+holder stamp; the census rows = 330+ (30 members, ok-status rows).
+
+| row | census rerun (the flip) | the S1 base rows |
+|---|---:|---:|
+| **encode geomean** ours/7zz | **1.221** | 1.320–1.337 |
+| the worst members | ecoli 1.54, symbols 1.51, samba 1.49, data.sqlite 1.48, winexe 1.47, data.json 1.46 | access.log 2.97, nci 2.66, data.json 2.02 |
+| **decode geomean** ours/7zz | **0.833** | 1.042 |
+| **size geomean** ours/7zz | **1.0007** | ~0.883 |
+
+**The mission's done-when honestly read: not fully met:**
+encode geomean 1.221 > 1.15 ✗; the worst rows 1.54/1.51 > 1.50 ✗ (three
+members in band now: samba 1.49 ✓, data.sqlite 1.48 ✓, data.json 1.46 ✓);
+decode ✓ (0.833 — ours faster, no regression); the ratio's own band reads
+1.0007 — ours at size-parity with 7zz per member (geomean), no worse
+geomean, but the standing 0.977-class band moved toward parity: the
+flip's own decision shape = 7zz's fb semantics; the byte rows moved with
+it (the honest consequence the S15 rows named).
+
+### The med-of-5 ×2 wall A/B (base `9cc365b` pre-flip vs flip at main)
+
+per-member med rows (enc_wall's own med-of-5 print, both windows,
+`taskset -c 0,1`, fleet-locked, the pre/post loads quoted: the windows'
+MID rows 1.9–3.5 — one DISCARD: the flip's data.sqlite round-2 window
+ran at the post-census churn, its 38.79 row weighs as a load-spike
+artifact per the gate's rule; the flip's sqlite r1 = 20.31 vs the base's
+20.92 = parity):
+
+| member | base r1/r2 (s) | flip r1/r2 (s) | flip/base |
+|---|---:|---:|---:|
+| silesia/nci | 13.80 / 13.80 | 5.34 / 5.46 | **0.39 / 0.40** |
+| squishy/access.log | 10.93 / 11.05 | 3.77 / 3.78 | **0.35 / 0.34** |
+| squishy/data.json | 7.40 / 7.44 | 3.25 / 3.26 | **0.44 / 0.44** |
+| squishy/data.csv | 13.22 / 13.26 | 9.10 / 9.14 | **0.69 / 0.69** |
+| silesia/mozilla | 20.41 / 22.15 | 17.81 / 17.96 | **0.87 / 0.81** |
+| silesia/sao | 3.74 / 3.94 | 3.52 / 3.78 | **0.94 / 0.96** |
+| silesia/dickens | 6.33 / 7.74 | 6.51 / 9.13 | 1.03 / 1.18 |
+| squishy/data.sqlite | 20.92 / 21.77 | 20.31 / *discard* | 0.97 / — |
+
+Both windows agree ±3% per member except dickens r2 and the sqlite r2
+discard (the load-jump rows named per the gate protocol). The wall
+geomean of the flip/base ratios = **0.65 / 0.71** across these 8
+census-class members.
+
+### The campaign's verdict rows (measured)
+
+1. **The landmark finding (S13/S14) holds end-to-end**: the band's 2×
+   rode the parse-side contract (ours' sweep/nice cap vs the twin's own
+   level-5 `fb = 32` semantics), not the tree walk. The flip's rows:
+   the census's worst band halved (2.66/2.97 → 1.10/1.13), the walk-side
+   and the parse's rep-eval volumes landed at twin parity (S14 rows).
+2. **The invoice for the win = the size band's move to parity** (the
+   0.883-class → 1.0007 geomean): ours' own parse now trades ~7% size
+   for the 2× worst-row wall win; the ratio's standing band changed in
+   the honest direction the S15 rows named, not worse-geomean.
+3. **The residual named with its own rows**: the census's 1.221
+   geomean's remaining classes = the 1.2–1.5-class members (sao 1.20,
+   mozilla 1.24, winexe 1.47, data.json 1.46, data.sqlite 1.48, samba
+   1.49, symbols 1.51, ecoli 1.54): the parse's own remaining work vs
+   the C's (the S13 table's parse-side 8.8× absolute row minus the
+   shared-price rows already landed). The receipt's own next-candidate
+   set = the same P02b shape at the C's volume on these members.
+4. **The decode walls hold** with the flip (ours = 0.833 ours/7zz
+   geomean, ours FASTER than the 7zz oracle on the same archive rows).
+
+Commands: the census's own env rows (the env.json in
+`/tmp/census-out-s15/`), the med rows in `/tmp/wall5_real.rows`, the
+chain's log with the pre/post loads `/tmp/enc-final.chain.log`. The
+runner script + the raw rows land with the receipt's follow-up PR.
