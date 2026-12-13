@@ -22,6 +22,8 @@ mod engine;
 mod rc;
 pub(crate) mod window;
 
+use crate::decode::rc::Walks;
+
 use engine::Engine;
 use window::Window;
 
@@ -202,6 +204,70 @@ pub fn decode_7z_streaming<W: std::io::Write>(
     w.finish().map_err(XzippyError::Io)
 }
 
+/// Short-staffed note: [`decode_7z_streaming`] derives the dictionary size
+/// from the LZMA2 props byte. LZMA1's 7z coder properties are different: a
+/// lc/lp/pb byte (the same (pb*5+lp)*9+lc formula LZMA2's props byte uses)
+/// followed by a 4-byte little-endian dict size, and the dict size is
+/// usually NOT a valid LZMA2 dict code. [`decode_lzma1_streaming`] is the
+/// LZMA1-shaped entry: the raw LZMA1 rc stream driven through the same
+/// engine the LZMA2 chunk walk runs, over one continuous range decoder
+/// (LZMA1 has no chunk framing, and the LZMA2 grammar's 64 KiB packed cap
+/// can't hold a solid LZMA1 body), the dictionary length explicit.
+///
+/// A mid-stream decoder failure leaves the delivered prefix in `out`
+/// (the round-10 delivered-prefix salvage owes this entry its LZMA1 rows;
+/// the sink sees every decoded fragment exactly as
+/// [`decode_7z_streaming`]'s would).
+///
+/// # Errors
+/// The walk's own errors; the caller's delivered prefix stays whatever
+/// the walk wrote before refusing.
+pub fn decode_lzma1_streaming<W: std::io::Write>(
+    input: &[u8],
+    props_byte: u8,
+    dict_len: usize,
+    uncompressed_size: u64,
+    out: &mut W,
+) -> XzippyResult<()> {
+    let out_len = usize::try_from(uncompressed_size)
+        .map_err(|_| XzippyError::backend("LZMA uncompressed size does not fit this platform"))?;
+    let mut engine = crate::decode::engine::Engine::new(props_byte)?;
+    engine.set_window_pos(0);
+    // The LZMA1 rc stream starts with its own 5-byte rc-init block
+    // (0x00 + 4 code bytes), which RangeDecoder::new validates and skips.
+    let mut rc = rc::LazippyWalks::<true>(
+        lazippy::range_coder::decoder::RangeDecoder::new(input).map_err(XzippyError::backend)?,
+    );
+    let mut w = window::StreamingWindow::new(out, dict_len);
+    let result = engine.decode_chunk(&mut rc, &mut w, out_len);
+    if result.is_err() {
+        // The round-8 flush shape: on any walk error the staged tail
+        // reaches the caller's sink, so the streamed salvage's delivered
+        // prefix is exactly the reference run's (the round-10 C3 rows).
+        w.flush_on_err();
+    }
+    match result {
+        Ok(()) => {}
+        Err(e) => return Err(e), // the walk's own refusal; the prefix already landed
+    }
+    // Flush the staging buffer BEFORE the end rule: the delivered prefix
+    // rides the sink even when the end check refuses the run (the round-10
+    // C2 rows deliver 7zz's FULL failing-run file set at the strict stop).
+    w.finish().map_err(XzippyError::Io)?;
+    // The LZMA stream's own end rule (LzmaDec.c's finish check: after the
+    // decoder reaches dicLimit with no pending symbol, the range coder's
+    // residual code must be zero — a flattened-tail corruption that decoded
+    // byte-identical output still has nonzero carried bits, 7zz refuses
+    // with Data Error). The residual is plain data on a clean encode: the
+    // encoder's flush state.
+    if rc.residual() != 0 {
+        return Err(XzippyError::backend(
+            "corrupted LZMA stream: range coder stream-end state is not zero",
+        ));
+    }
+    Ok(())
+}
+
 /// Walk selectors for [`decode_with`]: xzippy's own range decoder (the
 /// production path), lazippy's fan-out walks, lazippy's `decode_bit` chain.
 const NATIVE: u8 = 2;
@@ -370,7 +436,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 bound_cut = true;
             }
             engine.set_window_pos(window_pos);
-            let (consumed, residual, chunk_len) = match WALK {
+            let (consumed, residual, chunk_len, folded) = match WALK {
                 NATIVE => {
                     padded.clear();
                     padded.extend_from_slice(chunk);
@@ -389,6 +455,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                         rc::Walks::consumed(&rc),
                         rc::Walks::residual(&rc),
                         chunk.len(),
+                        rc::Walks::folded_end(&mut rc),
                     )
                 }
                 FANOUT => {
@@ -399,6 +466,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                         rc::Walks::consumed(&rc),
                         rc::Walks::residual(&rc),
                         chunk.len(),
+                        0,
                     )
                 }
                 _ => {
@@ -409,6 +477,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                         rc::Walks::consumed(&rc),
                         rc::Walks::residual(&rc),
                         chunk.len(),
+                        0,
                     )
                 }
             };
@@ -436,6 +505,32 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 return Err(XzippyError::backend(
                     "corrupted LZMA2 chunk: range coder stream-end state is not zero",
                 ));
+            }
+            // The last chunk's trailing-fold rule (the round-10 C2 row):
+            // the second-to-last pack byte lies INSIDE the last chunk, and
+            // the walk can leave it unconsumed (the encoder's flush makes
+            // it don't-care). The reference decoder's finish rule folds ONE
+            // trailing normalize at the stream end — a flip in that byte
+            // folds a nonzero trailing state (refused) where the pristine
+            // tail folds to zero. Only the terminator-adjacent chunk runs
+            // it: the byte after the stream's final chunk is 0x00 by
+            // definition, so the zero-pad read matches the real stream.
+            if !cut_short
+                && !hit_marker
+                && residual == 0
+                && folded != 0
+                && pos < input.len()
+                && input[pos] == 0
+            {
+                return Err(XzippyError::backend(
+                    "corrupted LZMA2 chunk: range coder trailing end state is not zero",
+                ));
+            }
+            if std::env::var("XZIPPY_TRACE_CHUNKEND").is_ok_and(|v| v == "1") {
+                eprintln!(
+                    "[xzippy-chunkend] consumed={consumed} chunk_len={chunk_len} residual={residual} folded={folded} cut_short={cut_short} hit_marker={hit_marker} next0={}",
+                    pos < input.len() && input[pos] == 0
+                );
             }
         } else if control > 0x02 {
             return Err(XzippyError::backend(format!(

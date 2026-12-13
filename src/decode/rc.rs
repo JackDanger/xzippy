@@ -67,6 +67,15 @@ pub(crate) trait Walks: Sized {
     fn residual(&self) -> u32 {
         0
     }
+    /// The stream-end state after one trailing normalization (the
+    /// reference decoder's finish rule: a mid-normalize final reads ONE
+    /// more chunk byte before the end-state check, so a flip in the
+    /// chunk's last byte lands a nonzero trailing state exactly where the
+    /// reference refuses, while the encoder's flush guarantee keeps the
+    /// pristine tail folded to zero).
+    fn folded_end(&mut self) -> u32 {
+        0
+    }
     /// Called at every symbol boundary (see [`Rc`]'s padded mode).
     #[inline(always)]
     fn guard(&mut self) {}
@@ -438,6 +447,26 @@ impl<const PADDED: bool> Walks for Rc<'_, PADDED> {
 
     #[inline(always)]
     fn residual(&self) -> u32 {
+        self.code
+    }
+
+    #[inline]
+    fn folded_end(&mut self) -> u32 {
+        // One trailing normalize, the reference decoder's finish shape: the
+        // walk's `residual` reads `code` cold, and a final mid-normalize
+        // (range under TOP) reads one more chunk byte first. Past the
+        // chunk's end every byte reads as zero (the LZMA2 stream's own
+        // terminator is 0x00 there, and the padded tail carries zeros).
+        if self.range < TOP {
+            let b = if self.cur < self.end {
+                unsafe { *self.cur }
+            } else {
+                0
+            };
+            self.code = (self.code << 8) | b as u32;
+            self.cur = self.cur.wrapping_add(1);
+            self.range <<= 8;
+        }
         self.code
     }
 }
