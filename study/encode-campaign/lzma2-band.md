@@ -698,3 +698,42 @@ Rows carried:
    the done-when's 1.221 > 1.15 geomean + the 1.54/1.51 worst rows: not
    met; decode ✓; the size band's own honest move to parity = the
    landed consequence).
+
+## S19 — the sqlite/ecoli-class volume rows: parity reached, the per-event cost named (2026-12-13)
+
+The twin's probe counts (perf probe at `/tmp/7zdrv26/lzenc26_1m`,
+matched settings the twin's own) vs ours' counters (the enc-attr build
+at merged main, the flip's state, gated windows pre ≈ 0.7-class):
+
+| member | class | twin GetOptimum/B | ours N_WINDOWS/B | twin GetMatches/B | ours FM_CALLS/B |
+|---|---|---:|---:|---:|---:|
+| data.sqlite | 48.3 MB binary | 0.01159 | (ours sqlite window row: the same class) | 0.9264 | (ours: the same class) |
+| ecoli.fastq | 26.2 MB text-fastq | 0.00824 | **0.00827** | **0.5116** | **0.5155** |
+
+Ecoli: **our window/find volume = twin parity** (0.00827 vs 0.00824; the
+finds 0.5155 vs 0.5116/B) at the census's own matched shapes. Honest
+walls: twin ecoli **9.061 s** vs ours (the census's own un-instr row)
+13.9 s → **ours = 1.53× per-event**; twin sqlite 13.349 s vs ours 19.6 s
+→ 1.47×. The 24.96-class counter-build rows carry the counters' own
+cost (~+11 s on ecoli) — the honest wall = the census's own row.
+
+The flip's `next_symbol` annotate rows: now essentially flat (top row
+2.04%; the pre-flip's 5.95%) — the residual = the per-eval state's own
+cost spread across the spilled-frame reloads (`ldr [sp,#248]`,
+`ldr [x18,x16]`, the csel chains): the S13/S14-named spill-state class,
+at the census's matched volumes.
+
+**The next-candidate set (the体积 first, then the cost)**: the
+volume-side rows are aligned (windows/finds at twin parity) — the
+remaining residual = ours' parse per-event cost (~1.5× the twin's):
+the candidate's shape = the parse's per-eval state density (the
+spilled-frame reload rows), i.e. a structural cost reduction in
+`next_symbol`/`price_position`'s hot chain, byte-shape-neutral only if
+the price arithmetic stays bit-identical — an engine-side structural
+slice beyond this campaign's scope, named in the receipt with its own
+measured rows (the S13 annotate + the S19 volume parity rows).
+
+Rows: `/tmp/enc-final.chain.log`, the twin's probe rows in this
+section's table (the perf-probe calls with their own counts), our
+counter rows (the [enc-attr] print's own values), the census's own
+walls for the members (the S17 table).
