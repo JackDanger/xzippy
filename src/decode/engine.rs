@@ -179,19 +179,56 @@ impl Engine {
                 "corrupted input data (LZMA2:3) — LZMA2 chunk props exceed the maximum encoding",
             ));
         }
-        let pb = props_num / (9 * 5);
-        let rest = props_num - pb * 9 * 5;
-        let lp = rest / 9;
-        let lc = rest - lp * 9;
+        let (lc, lp, pos_mask) = Self::split_props(props_byte);
         if lc + lp > 4 {
             return Err(XzippyError::backend(format!(
                 "corrupted input data (LZMA2:4) — LZMA2 chunk props lc+lp must be at most 4, got {lc}+{lp}"
             )));
         }
-        Ok(Self {
+        Ok(Self::assemble(lc, lp, pos_mask))
+    }
+
+    /// Build the engine from an LZMA1 coder props byte: `(pb*5 + lp)*9 + lc`.
+    ///
+    /// LZMA1 streams carry no `lc + lp <= 4` budget: the 7z spec's LZMA
+    /// coder props byte splits the full lc/lp/pb space (every split valid
+    /// up to the byte's own maximum of 224), and the reference decoder's
+    /// `LzmaProps_Decode` takes them straight from the props (round-14 G1:
+    /// 7zz's LZMA1 rows at `lc=4:lp=4`, `lc=8:lp=0`, … decode). The
+    /// coherent gate lives only in [`Engine::new`], the LZMA2 path.
+    ///
+    /// # Errors
+    /// [`XzippyError::Backend1`] when the props byte exceeds 224 (the
+    /// reference's `SZ_ERROR_UNSUPPORTED` class, LZMA-family wording).
+    pub(crate) fn new_lzma1(props_byte: u8) -> XzippyResult<Self> {
+        let props_num = u32::from(props_byte);
+        if props_num > (4 * 5 + 4) * 9 + 8 {
+            return Err(XzippyError::backend1(
+                "corrupted LZMA stream — coder props exceed the maximum encoding",
+            ));
+        }
+        let (lc, lp, pos_mask) = Self::split_props(props_byte);
+        Ok(Self::assemble(lc, lp, pos_mask))
+    }
+
+    /// `(lc, lp, pb_mask)` from the 7z LZMA props byte layout
+    /// `props = (pb*5 + lp)*9 + lc`.
+    fn split_props(props_byte: u8) -> (u32, u32, usize) {
+        let props_num = u32::from(props_byte);
+        let pb = props_num / (9 * 5);
+        let rest = props_num - pb * 9 * 5;
+        let lp = rest / 9;
+        let lc = rest - lp * 9;
+        (lc, lp, (1usize << pb).wrapping_sub(1))
+    }
+
+    /// The shared constructor body: the probability tables sized by the
+    /// props' literal context (`lc + lp` rows over the `LIT_ROW` trees).
+    fn assemble(lc: u32, lp: u32, pos_mask: usize) -> Self {
+        Self {
             lc_bits: lc as u8,
             lp_mask: (1usize << lp).wrapping_sub(1),
-            pos_mask: (1usize << pb).wrapping_sub(1),
+            pos_mask,
             pos: 0,
             state: 0,
             reps: [0; REPS],
@@ -210,7 +247,7 @@ impl Engine {
             len: LengthCoder::new(),
             rep_len: LengthCoder::new(),
             literal_probs: vec![[PROB_INIT; LIT_ROW]; 1usize << (lc + lp)],
-        })
+        }
     }
 
     /// Reset the probability model, state machine and reps — the LZMA2

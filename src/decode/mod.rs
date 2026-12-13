@@ -231,7 +231,12 @@ pub fn decode_lzma1_streaming<W: std::io::Write>(
 ) -> XzippyResult<()> {
     let out_len = usize::try_from(uncompressed_size)
         .map_err(|_| XzippyError::backend1("LZMA uncompressed size does not fit this platform"))?;
-    let mut engine = crate::decode::engine::Engine::new(props_byte).map_err(map_lzma1_family)?;
+    // The engine on the LZMA1 props space: the LZMA2-only `lc+lp <= 4`
+    // budget does not apply here (round-14 G1 — 7zz's LZMA1 rows decode
+    // across the full lc/lp/pb split), and the constructor raises the
+    // LZMA-family wording itself (`new_lzma1`'s Backend1 errors), so the
+    // family map below only re-tags the walk's own LZMA2-worded carries.
+    let mut engine = crate::decode::engine::Engine::new_lzma1(props_byte)?;
     engine.set_window_pos(0);
     // The LZMA1 rc stream starts with its own 5-byte rc-init block
     // (0x00 + 4 code bytes), which RangeDecoder::new validates and skips.
