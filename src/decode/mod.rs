@@ -190,6 +190,30 @@ pub fn decode_7z_streaming<W: std::io::Write>(
     uncompressed_size: u64,
     out: &mut W,
 ) -> XzippyResult<()> {
+    decode_7z_streaming_declared(
+        input,
+        props_bytes,
+        uncompressed_size,
+        uncompressed_size,
+        out,
+    )
+}
+
+/// [`decode_7z_streaming`] with an explicit folder-declared output meter.
+///
+/// `out_len` stays the walk's own stop bound (the caller's cut for the
+/// bounded per-member extracted route); `folder_declared` is the folder's
+/// real declared output the chunk headers may not exceed (the round-22 B4
+/// meter: a flipped LZMA2 control inflating a chunk past the folder's
+/// declaration refuses instead of riding the bound-cut clamp). A natural
+/// walk passes the same value for both (`decode_7z_streaming` wraps this).
+pub fn decode_7z_streaming_declared<W: std::io::Write>(
+    input: &[u8],
+    props_bytes: &[u8],
+    uncompressed_size: u64,
+    folder_declared: u64,
+    out: &mut W,
+) -> XzippyResult<()> {
     if props_bytes.len() != 1 {
         return Err(XzippyError::Backend(format!(
             "LZMA2 expects exactly 1 props byte, got {}",
@@ -199,8 +223,10 @@ pub fn decode_7z_streaming<W: std::io::Write>(
     let dict_len = props_byte_to_dict_size(props_bytes[0])? as usize;
     let out_len = usize::try_from(uncompressed_size)
         .map_err(|_| XzippyError::backend("LZMA2 uncompressed size does not fit this platform"))?;
+    let folder_out = usize::try_from(folder_declared)
+        .map_err(|_| XzippyError::backend("LZMA2 uncompressed size does not fit this platform"))?;
     let mut w = window::StreamingWindow::new(out, dict_len);
-    decode_chunk_stream::<NATIVE, _>(input, out_len, &mut w)?;
+    decode_chunk_stream::<NATIVE, _>(input, out_len, folder_out, &mut w)?;
     w.finish().map_err(XzippyError::Io)
 }
 
@@ -355,10 +381,10 @@ fn decode_with<const WALK: u8, const FLAT: bool>(
     let mut out = Vec::with_capacity(out_len.min(1 << 28) + room);
     if FLAT {
         let mut w = window::FlatWindow::new(&mut out, dict_len);
-        decode_chunk_stream::<WALK, _>(input, out_len, &mut w)?;
+        decode_chunk_stream::<WALK, _>(input, out_len, out_len, &mut w)?;
     } else {
         let mut w = window::RingWindow::new(&mut out, dict_len);
-        decode_chunk_stream::<WALK, _>(input, out_len, &mut w)?;
+        decode_chunk_stream::<WALK, _>(input, out_len, out_len, &mut w)?;
     }
     Ok(out)
 }
@@ -380,9 +406,10 @@ fn decode_with<const WALK: u8, const FLAT: bool>(
 fn decode_chunk_stream<const WALK: u8, W: Window>(
     input: &[u8],
     out_len: usize,
+    folder_out: usize,
     w: &mut W,
 ) -> XzippyResult<()> {
-    let result = decode_chunk_stream_walk::<WALK, W>(input, out_len, w);
+    let result = decode_chunk_stream_walk::<WALK, W>(input, out_len, folder_out, w);
     if result.is_err() {
         // The walk stops at a symbol boundary, so the window's staged tail
         // is complete output: hand it to the sink before the error leaves
@@ -399,6 +426,7 @@ fn decode_chunk_stream<const WALK: u8, W: Window>(
 fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
     input: &[u8],
     out_len: usize,
+    folder_out: usize,
     w: &mut W,
 ) -> XzippyResult<()> {
     let mut engine: Option<Engine> = None;
@@ -493,7 +521,8 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
             // of walking the tail into range-coder damage (the per-member
             // extract's F1(b) bound; 7zz stops at the member's end).
             let full_target = w.out_len() + unpacked;
-            let target = full_target.min(out_len);
+            let target = full_target.min(out_len).min(folder_out);
+            let over_folder = full_target > folder_out;
             let cut_short = target < full_target;
             if cut_short {
                 bound_cut = true;
@@ -545,6 +574,23 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                     )
                 }
             };
+            // The folder-output refusal (round-22 B4, measured on the b1c
+            // flip band + the ctrl grid, both reference builds in lockstep):
+            // a chunk whose declared unpacked passes the folder's own
+            // declared stream total refuses AFTER the chunk's decoded bytes
+            // land (7zz decodes the chunk against the dest limit and raises
+            // Data Error when the pack run ends short of the inflated
+            // target; the clamp alone silently accepted). The r10
+            // caller-bound cut keeps its silent face (folder_out sits at or
+            // above the full target there).
+            if over_folder {
+                return Err(XzippyError::backend(
+                    // 7zz's class face for this shape (round-22 B4, the E1
+                    // grid) is Data Error; the phrase rides the wording for
+                    // the class hooks.
+                    "Data Error: corrupted LZMA2 chunk — chunk output exceeds the folder's declared output",
+                ));
+            }
             window_pos += unpacked;
             // Faithful to the reference read loop's `is_finished` check: after
             // the chunk the range coder must have consumed the chunk's packed
