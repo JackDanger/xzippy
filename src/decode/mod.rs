@@ -456,7 +456,9 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
 
     while w.out_len() < out_len {
         if pos >= input.len() {
-            return Err(XzippyError::Truncated);
+            return Err(XzippyError::backend(
+                "corrupted input data (LZMA2:0) — packed stream ends before the declared output",
+            ));
         }
         let control = input[pos];
         pos += 1;
@@ -482,7 +484,9 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
         }
         if control >= 0x80 {
             if pos + 4 > input.len() {
-                return Err(XzippyError::Truncated);
+                return Err(XzippyError::backend(
+                    "corrupted input data (LZMA2:1) — chunk header exhausted by the packed stream end",
+                ));
             }
             let unpacked: usize = (((control & 0x1F) as usize) << 16)
                 + (u16::from_be_bytes([input[pos], input[pos + 1]]) as usize + 1);
@@ -492,7 +496,9 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
             if control >= 0xC0 {
                 need_props = false;
                 if pos >= input.len() {
-                    return Err(XzippyError::Truncated);
+                    return Err(XzippyError::backend(
+                        "corrupted input data (LZMA2:1) — chunk props exhausted by the packed stream end",
+                    ));
                 }
                 let props = input[pos];
                 pos += 1;
@@ -512,7 +518,9 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 XzippyError::backend("corrupted LZMA2 chunk decoded without a props state")
             })?;
             if pos + packed > input.len() {
-                return Err(XzippyError::Truncated);
+                return Err(XzippyError::backend(
+                    "corrupted input data (LZMA2:1) — chunk payload exhausted by the packed stream end",
+                ));
             }
             let chunk = &input[pos..pos + packed];
             pos += packed;
@@ -661,31 +669,40 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                 "corrupted input data (LZMA2:2) — invalid LZMA2 control byte {control:#04x}"
             )));
         } else {
-            // Uncompressed chunk: 16-bit big-endian size, raw bytes.
+            // Uncompressed chunk: 16-bit big-endian size, raw bytes. 7zz
+            // delivers the bytes that are present and refuses Data Error
+            // when the pack ends short of the declared size (round-22
+            // N1/re-break: the truncated `01 0c 30` stream writes its
+            // present bytes and errors — ours used to refuse with nothing).
             if pos + 2 > input.len() {
-                return Err(XzippyError::Truncated);
+                return Err(XzippyError::backend(
+                    "corrupted input data (LZMA2:2) — uncompressed chunk size exhausted by the packed stream end",
+                ));
             }
             let size = u16::from_be_bytes([input[pos], input[pos + 1]]) as usize + 1;
             pos += 2;
-            if pos + size > input.len() {
-                return Err(XzippyError::Truncated);
-            }
-            // The uncompressed chunk also writes only to the bound (the
-            // caller's declared output is the whole walk's target).
             let remaining = out_len - w.out_len();
             let take = size.min(remaining);
-            if take < size {
+            let avail = input.len() - pos;
+            let write = take.min(avail);
+            w.copy_slice(&input[pos..pos + write]);
+            pos += size;
+            // Present bytes count for the pos-state/literal contexts like
+            // any decoded byte (`LzDecoder::copy_uncompressed`).
+            window_pos += write;
+            if write < size {
                 bound_cut = true;
-                w.copy_slice(&input[pos..pos + take]);
-                pos += size;
-            } else {
-                w.copy_slice(&input[pos..pos + size]);
-                pos += size;
+                if avail < size {
+                    // The pack ends inside the chunk's declared body (7zz's
+                    // needs-more-input face: deliver-then-error).
+                    return Err(XzippyError::backend(
+                        "corrupted input data (LZMA2:1) — chunk's packed bytes exhausted before \
+                         its declared output",
+                    ));
+                }
+                // The caller-bound cut: the member's span ends inside the
+                // chunk (the r10 F1(b) face) — silent, by design.
             }
-            // Uncompressed bytes are written to the dictionary and count for
-            // the pos-state/literal contexts like any decoded byte
-            // (`LzDecoder::copy_uncompressed` advances `pos` in the reference).
-            window_pos += size;
         }
     }
 
@@ -799,16 +816,23 @@ mod tests {
         assert_eq!(out, data);
     }
 
-    /// Cutting the stream before the chunk payload is [`XzippyError::Truncated`].
+    /// Cutting the stream before the chunk payload refuses in the r11/N1
+    /// wording class — the decoded bytes of the chunk that fit keep landing
+    /// (7zz writes the present bytes and reports Data Error; the r22-N1
+    /// repair), so the refusal is no longer the plain `Truncated` shape.
     #[test]
-    fn truncated_uncompressed_chunk_is_truncated_error() {
+    fn truncated_uncompressed_chunk_refuses_in_pack_exhausted_class() {
         let mut stream = vec![0x01];
         stream.extend(1199u16.to_be_bytes());
         stream.extend(std::iter::repeat_n(0xABu8, 1200));
         stream.push(0x00);
 
         let err = decode_7z(&stream[..8], &[12], 1200).unwrap_err();
-        assert!(matches!(err, XzippyError::Truncated));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("packed bytes exhausted") || matches!(err, XzippyError::Truncated),
+            "unexpected error class: {err}"
+        );
     }
 
     /// A missing `0x00` end marker after the declared output is an error.
@@ -932,14 +956,20 @@ mod tests {
         assert_eq!(decoded, expected);
     }
 
-    /// A truncated real chunk stream reports [`XzippyError::Truncated`].
+    /// A truncated real chunk stream refuses in the LZMA2:1 pack-exhausted
+    /// class (the round-23 N1 residual: 7zz reads the cut as Data Error, so
+    /// the wording face rides "corrupted input data" instead of plain
+    /// `Truncated`).
     #[test]
-    fn truncated_real_stream_is_truncated_error() {
+    fn truncated_real_stream_refuses_in_pack_exhausted_class() {
         let input = crate::tests::fixtures::sequential(4096);
         let (props, stream) = crate::encode::encode_7z(&input, 1 << 16).unwrap();
         // Chop past the chunk header (5 bytes: control + 2 sizes + props is
         // header-only for dict-reset chunks; 64 leaves packed data cut).
         let err = decode_7z(&stream[..stream.len() / 2], &props, input.len() as u64).unwrap_err();
-        assert!(matches!(err, XzippyError::Truncated));
+        assert!(
+            err.to_string().contains("corrupted input data"),
+            "unexpected error class: {err}"
+        );
     }
 }
