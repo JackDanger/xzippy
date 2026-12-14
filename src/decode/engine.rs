@@ -35,6 +35,54 @@ use lazippy::range_coder::decoder::PROB_INIT;
 
 use crate::error::{XzippyError, XzippyResult};
 
+/// The trace gates hoist their env reads to a once-per-process check
+/// (`std::env::var` takes the environ lock — a glibc CAS plus a String
+/// allocation — per call; at the probe walk's symbol rate that read was
+/// +120 instructions per byte on the aesr6 closing census's tool.bin row).
+/// Unset = one atomic check per call; set = the same trace lines as before.
+#[inline(always)]
+fn trace_probe_value() -> u8 {
+    static GATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let v = GATE.load(std::sync::atomic::Ordering::Relaxed);
+    if v != 0 {
+        return v;
+    }
+    let val = match std::env::var("XZIPPY_TRACE_PROBE").as_deref() {
+        Ok("2") => 2u8,
+        Ok("1") => 1u8,
+        _ => 3u8,
+    };
+    GATE.store(val, std::sync::atomic::Ordering::Relaxed);
+    val
+}
+
+fn trace_probe_enabled() -> bool {
+    static GATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    match GATE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "1" || v == "2");
+            GATE.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn trace_chunkend_enabled() -> bool {
+    static GATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    match GATE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = std::env::var("XZIPPY_TRACE_CHUNKEND").is_ok_and(|v| v == "1");
+            GATE.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+            on
+        }
+    }
+}
+
 const STATES: usize = 12;
 const LIT_STATES: u8 = 7;
 const POS_STATES_MAX: usize = 16;
@@ -431,7 +479,7 @@ impl Engine {
                     || probe_rc.reads_past_chunk_end()
                     || probe_rc.range_now() < TOP && probe_rc.tail_left() == 0;
                 *self = frozen;
-                if std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "1" || v == "2") {
+                if trace_probe_enabled() {
                     eprintln!(
                         "[xzippy-probe] out={} tail_left={} rejected={} probe_bytes={} ofmax={} code_before={:08x} range_before={} hstate={} pos={} reps={:?} ism={} isr={}",
                         w.out_len(),
@@ -763,7 +811,7 @@ impl Engine {
 /// mirroring the C instrument's `[rd]` per-read transcript.
 #[inline(always)]
 fn probe_stage<C: Walks>(rc: &C, tag: &str) {
-    if std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "2") {
+    if trace_probe_value() == 2 {
         eprintln!(
             "[pr] {} consumed={} tl={} ofmax={} rng={} code={:08x}",
             tag,
@@ -780,7 +828,7 @@ fn probe_stage<C: Walks>(rc: &C, tag: &str) {
 /// round-13 python replay's inputs): printed before each tail-zone
 /// projection when `XZIPPY_TRACE_PROBE=2`.
 fn probe_tables(engine: &Engine, state: usize, pos_state: usize) {
-    if !std::env::var("XZIPPY_TRACE_PROBE").is_ok_and(|v| v == "2") {
+    if trace_probe_value() != 2 {
         return;
     }
     let mut s = String::with_capacity(4096);
