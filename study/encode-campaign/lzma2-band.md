@@ -948,3 +948,54 @@ the build gate re-runs the census + the byte gates. Otherwise: the
 measured increment reported honestly (the row above) and the decision
 returns to the fleet state (the structural S19/S21-candidate decision —
 not this lane).
+
+## S26 — the quiet-gate PGO re-measure: certified no-go (2026-12-14)
+
+The overseer's gate executed per the frame: the gate loop waited for the
+1-min loadavg < 2.0 AND no cargo/rustc in any lane's target/; open at
+13:21:59 (load1=1.67); pre load5=3.76; the fleet lock held with the
+holder stamp; post load5=4.05; rc=0. The census rerun rode the profile-
+use binary (`target-pgo/release/7zippy`) built from the certified pinned
+pair (the env.json's sibling rows = lazippy 96ed476 + lazippier 744f6ee,
+dict 1m, level 5).
+
+**The certified PGO band: encode geomean ours/7zz = 1.207 (n=29), decode
+geomean 0.876, worst rows photo.jpg 1.63 / mr 1.62 / samba 1.60 /
+ecoli 1.51.** One cell failed both engines and is named:
+squishy/data.parquet's own `encode_us` row (the harness read the wrong
+size — 6,511,067 = photo.jpg's own length — against the real 20,859,349-
+byte file, the corpora dirs clean since Dec 1; an uncategorized harness
+row, not counted into the band).
+
+Read per the frame: 1.207 sits a hair above the >1.20 stop arm (0.35%)
+with a one-member-short sample — the strict stop arm triggers, and the
+honest reading agrees with it: **the PGO row = certified NO-GO** — a
+~1% net geomean class (1.221 → 1.207), inside the member-scatter band
+the S21/S23 rows showed (per-member ±10–15%: photo/mr/samba read worse
+under the PGO profile than the certified flip's own rows), with the
+decode rows reading 0.876 vs the certified 0.833 band (also
+noise-class). The bytes stay bit-exact (the S25 cmp row).
+
+**The final campaign rows:**
+
+| leg | bound | landed | verdict |
+|---|---:|---:|---|
+| encode geomean | ≤ 1.15 | **1.221 certified** (the flip; the flip+PGO = 1.207, also > 1.15) | not met |
+| the worst rows | ≤ 1.5 | **1.54 / 1.51** (six members in band) | not met |
+| decode walls | not worse | **0.833 certified** (0.876 with PGO) | met |
+| the ratio's band | named honestly | **1.0007 parity** | named |
+
+The build-quality lever's own class is now measured CLOSED for this
+campaign's bounded reach: LTO (no-go), PGO (certified no-go at the quiet
+gate), target-cpu (no-go), price-shadow (no-go), sweep-split (no-go),
+state-pack (no-go). Our engine stands at the twin's own arithmetic wall
+class in every measured regime; the census delta to the 7zz cells rides
+the competitor's own build quality (its LTO/PGO'd profile, the same
+1.10–1.14 class the twin-vs-7zz measured) plus the genuinely deep
+`next_symbol`/`price_position` state-restructure slice = the prepared
+next-campaign scope (its volume rows already at twin parity; the branch
+`lazippy perf/optimum-state-pack` held unmerged as the evidence row).
+
+Every row in S13–S26 carries its measuring command; every landing rode
+PRs with per-merge green CI (xzippy #28/#29/#33–#42; lazippy #47;
+7zippy #152).
