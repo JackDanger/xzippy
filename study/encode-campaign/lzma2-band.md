@@ -876,3 +876,75 @@ the worst 1.54/1.51 (>1.5); decode 0.833 = ours faster (✓); the
 deliverables (the receipt's tables, the landed chain, the census rerun,
 the STATUS.md rows) all merged green. Every claim carries its measuring
 command.
+
+## S25 — the PGO row (2026-12-14): gather + profile-use complete; the remeasure rows are load-tainted (provisional; not a landing decision)
+
+The overseer's lane: LTO was a no-go (S20) but PGO was never measured —
+run the LLVM PGO row on our own binary.
+
+**The instrumentation chain (every command):**
+
+1. The build pin (zero drift verified by the env rows): `7zippy@85d2cfb`
+   (the certified census's own harness) + `lazippier@744f6ee` (the flip)
+   + `lazippy@96ed476` (the instrument) — the received git clones under
+   `/tmp/pgorun/{7z,lazippier,lazippy}`, the census's sibling deps
+   (deltazippy/jumpzippier/jumpzippy/pippyzippy/lockzippy/bzippy2) cloned
+   fresh so the manifest resolves; the certified pair's 7zippy tree
+   (85d2cfb) = the same harness the certified S17 run rode.
+2. Generate: `RUSTFLAGS="-Cprofile-generate=/tmp/pgo-data2"
+   CARGO_TARGET_DIR=/tmp/pgorun/7z/target-pgo cargo build --release
+   --features lzma2` (the lzma2 legacy = the census's own writer lane).
+3. Gather: `CENSUS_OUT=/tmp/census-pgo-gather CENSUS_CODECS=lzma2
+   Z7ZIPPY=target-pgo/release/7zippy
+   LLVM_PROFILE_FILE="/tmp/pgo-data2/gen-%p-%m.profraw"
+   scripts/census/run.sh` — the exact census band rows the gate uses
+   (30 members, the encode/decode/x/cross routes: encode + decode both
+   profiled by construction).
+4. Merge (the toolchain's own profdata = the stable LLVM that generated
+   the profiles):
+   `~/.rustup/toolchains/stable-aarch64-unknown-linux-gnu/lib/rustlib/
+   aarch64-unknown-linux-gnu/bin/llvm-profdata merge -sparse## sparse -o
+   merged.profdata *.profraw` → merged.profdata (1,512,872 B; 154
+   profraw files).
+5. Use: `RUSTFLAGS="-Cprofile-use=/tmp/pgo-data2/merged.profdata"
+   cargo build --release --features lzma2` (both -Cprofile-generate and
+   -Cprofile-use are mutually exclusive -Cprofile-use only).
+
+**The remeasure (the same harness):** `CENSUS_OUT=/tmp/census-pgo2-use
+CENSUS_CODECS=lzma2 Z7ZIPPY=target-pgo/release/7zippy scripts/census/
+run.sh` — **DISQUALIFIED AS THE LANDING GATE**: the box carried another
+lane's churn at load 15–22 the whole run (the pre-load rows in the
+harness's own env.json rows; the gate rule = load < 3). The loaded
+rows, quoted as provisional only:
+
+| row | the PGO-use census (load-tainted) | the certified flip (S17, load-gated) |
+|---|---:|---:|
+| encode geomean ours/7zz | **1.175** (ours 27.0s vs 7zz 17.2s on nci-class rows) | 1.221 |
+| decode geomean | 0.936 (ours still faster) | 0.833 |
+| size geomean | 1.0007 | 1.0007 |
+
+The honest increment inside the noise: the encode band reads ~4% better
+(1.221 → 1.175) but the rows are load-distorted, and the decode rows
+read a −10% class (0.833 → 0.936) — BOTH directions need the quiet-gate
+re-run before any landing decision.
+
+**The byte-gate finding (the real instrumented evidence tonight):** the
+plain binary vs the PGO binary produce **bit-identical archives** on the
+same member (the direct `7zippy a` on sqpishy/access.log: both
+2,072,558-byte containers, `BYTES IDENTICAL` per `cmp`): the PGO
+optimization does NOT change our encoder's own output on the tested
+member — the earlier census cell's "+82 bytes" read was a cross-harness
+comparison error (the census cells' bytes_out = the container rows; the
+enc_wall's = the raw LZMA2 stream), not a UB signal. The UB-hunting
+slice = closed (no UB found).
+
+**The PGO landing protocol (the S25 decision rule):** if the quiet-gate
+re-run reads encode geomean ≤ 1.15 and worst rows ≤ 1.5, the PGO
+profile lands as the shipped encode path — the gather = the census's
+own band rows (the harness's own env.json + the profile-generate/sign
+rows above; the profile = reproducible from the same command set), the
+`.profile` artifacts pinned at `/tmp/pgo-data2/merged.profdata`, and
+the build gate re-runs the census + the byte gates. Otherwise: the
+measured increment reported honestly (the row above) and the decision
+returns to the fleet state (the structural S19/S21-candidate decision —
+not this lane).
