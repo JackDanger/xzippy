@@ -19,6 +19,7 @@ use lazippy::range_coder::decoder::RangeDecoder;
 use crate::error::{XzippyError, XzippyResult};
 
 mod engine;
+use engine::trace_chunkend_enabled;
 mod rc;
 pub(crate) mod window;
 
@@ -658,7 +659,7 @@ fn decode_chunk_stream_walk<const WALK: u8, W: Window>(
                     "corrupted LZMA2 chunk: range coder trailing end state is not zero",
                 ));
             }
-            if std::env::var("XZIPPY_TRACE_CHUNKEND").is_ok_and(|v| v == "1") {
+            if trace_chunkend_enabled() {
                 eprintln!(
                     "[xzippy-chunkend] consumed={consumed} chunk_len={chunk_len} residual={residual} folded={folded} cut_short={cut_short} hit_marker={hit_marker} next0={}",
                     pos < input.len() && input[pos] == 0
