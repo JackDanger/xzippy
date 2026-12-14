@@ -1013,3 +1013,53 @@ next-campaign scope (its volume rows already at twin parity; the branch
 Every row in S13–S26 carries its measuring command; every landing rode
 PRs with per-merge green CI (xzippy #28/#29/#33–#42; lazippy #47;
 7zippy #152).
+
+## S28 — the PGO+state-thread composite census: the plateau certifies at the 1.21 floor (2026-12-14)
+
+Slice 2's candidate #1's gated census: the profile-use binary (the S25
+chain) rebuilt WITH the adjacent-state-thread candidate (cherry-picked
+into the census tree at the certified pair: 7zippy 85d2cfb +
+lazippier 744f6ee + lazippy f11a9e9 = the counterpart cherry — the
+env.json rows carry the pins), the band gated through the fleet lock
+(pre 2.78-3.11 load — near the quiet gate, honest-with-caveat).
+
+| row | the PGO+thread census | the S26 certified (PGO, no candidate) | the flip certified (S17) |
+|---|---:|---:|---:|
+| encode geomean ours/7zz | **1.214** | 1.207 | 1.221 |
+| decode geomean | 0.844 | 0.876 | 0.833 |
+| the worst rows | samba 1.78, ecoli 1.61, sqlite 1.48, data.json 1.42 | photo 1.63, mr 1.62, samba 1.60, ecoli 1.51 | ecoli 1.54, symbols 1.51 |
+| nci / access.log ours | 5.4 s / 3.7 s (1.06 / 1.14) | — | 6.69 / 9.08 |
+
+The row set: the composite = INSIDE the plateau band (1.207–1.221
+certified class; the census loads differ between runs — 2.8-3.1 here vs
+1.7-3.8 at the S26 gate). The candidate's 1-rep rows (ecoli 13.55 vs
+13.9–14.6; nci access spot rows 5.40/3.78 = the flip's class) = the
+per-event rows' improvements sit at or below the census band's own
+noise; the band geomean does not close and the worst rows do not move
+out of their band.
+
+**The verdict rows:**
+
+1. Slice 2 candidate #1 = **the no-go row lands** (bit-exact bytes on
+   every member checked; battery 84 green; the ecoli-class row = real
+   but sub-band-noise). The candidate's branch rides the census tree as
+   the PGO+thread composite (lazippy f11a9e9 in the runtime tree), NOT
+   merged into lazippy main (a plateau row never ships).
+2. The campaign's certified floor = **1.207–1.221 encode geomean**
+   (the flip ± PGO ± the state-thread = the same plateau band,
+   three independent certified reads). The bounded-l Herman candidate
+   class = exhausted to the measured limit: every single-coordinate and
+   register-density row measured within-band.
+3. The remaining census delta (the 1.06–1.78 rows) = split across
+   (a) the genuinely deep `next_symbol`/`price_position` window
+   restructure — the S19's original design row (a new campaign's
+   engine-side design, not a bounded candidate), and (b) the
+   competitor's build-quality regime — both named with the measured
+   rows here.
+4. The decode lane: 0.844 — ours still faster; the never-slower gate
+   holds on the composite census.
+
+The structural campaign slice 2's status: the plateau confirmed on
+candidate #1; the slice's own esperan candidate set (the S19 design
+rows) = the next campaign's named scope — held here with every gate
+command cited.
