@@ -876,3 +876,37 @@ the worst 1.54/1.51 (>1.5); decode 0.833 = ours faster (✓); the
 deliverables (the receipt's tables, the landed chain, the census rerun,
 the STATUS.md rows) all merged green. Every claim carries its measuring
 command.
+
+## S27 — the structural campaign slice 1: the walk-loop state-threading row — plateau no-go; the slice closes (2026-12-14)
+
+The overseer's slice-1 greenlight executed on the S19/S21 named class:
+the candidate = threading `cur_state`/`cur_reps` (which the walk loop's
+`update_opt_state_and_reps()` just computed) into `price_position` by
+parameter instead of letting the callee re-read them from
+`self.opts[]` — the duplicate per-walked-position reads eliminated, the
+same reads made once in the loop (clippy+fmt clean). Branch
+`lazippy perf/walk-state-thread` @ df16e4d (committed; the evidence row
+held unmerged).
+
+| member | the certified flip (1 rep) | the state-thread (1 rep) | bytes |
+|---|---:|---:|---|
+| nci | 5.34–5.46 | 5.5035 / 5.5628 | 2,150,198 **bit-identical** |
+| data.sqlite | 20.31–20.92 | 22.4065 (+5%) | 6,704,127 **bit-identical** |
+| ecoli.fastq | ~13.9–14.6 | 14.5998 (band) | 3,747,411 **bit-identical** |
+
+Battery 84 green ✓; clippy+fmt clean ✓. The wall rows: nci inside the
+scatter band; sqlite +5% (worse); ecoli at the flip's own class.
+**Plateau confirmed — no gain: the no-go row lands and slice 1 CLOSES
+per the overseer's gate** (a plateau row never ships slower code; the
+branch stays unmerged as the evidence row).
+
+The honest consequence for the state-restructure class: the per-event
+cost's spread rows are NOT reachable through single-pass register
+untangling — the cost sits in the per-walked-position work itself (the
+`find_matches` + `insert_up_to` + the full opts-array scans that
+`price_position`'s sweeps perform — the same set the reference walks).
+Any further move = the deeper algorithmic shed (the parse-window
+restructuring), a genuinely new campaign's slice with its own design
+work — the remaining census delta (the certified 1.221/1.207 class vs
+the 7zz cells) rides that and the competitor's build-quality regime,
+both measured and named here.
