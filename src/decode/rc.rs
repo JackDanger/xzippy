@@ -23,7 +23,7 @@
 use lazippy::range_coder::decoder::RangeDecoder;
 
 /// Normalization threshold.
-const TOP: u32 = 1 << 24;
+pub(crate) const TOP: u32 = 1 << 24;
 /// `p - ((p + OFF) >> 5)` (u32 wrapping, truncated to u16) is the SDK's
 /// `p + ((2048 - p) >> 5)`; for a 1-bit the offset is dropped and the same
 /// expression is `p - (p >> 5)`.
@@ -78,6 +78,19 @@ pub(crate) trait Walks: Clone {
     /// reference's TryDummy re-initializes its local state every call),
     /// while the walk's own flag stays sticky for its r9 guard.
     fn clear_over_read(&mut self) {}
+    /// Whether the walk's reads went past the chunk's packed end (the C
+    /// reference's `NORMALIZE_CHECK` inside `LzmaDec_TryDummy`: any byte
+    /// beyond `bufLimit` = `DUMMY_ERROR`). Positional on purpose: the
+    /// padded walks serve zeros past the end and their per-arm flag
+    /// semantics differ from the reference's boundary, so the probe
+    /// reject tests positions against the chunk end, not a flag.
+    fn reads_past_chunk_end(&self) -> bool {
+        false
+    }
+    /// The raw 32-bit scale register (`range`): probe tracing only.
+    fn range_now(&self) -> u32 {
+        u32::MAX
+    }
     /// The residual range-code register (the stream-end state check's
     /// input; the natural end verifies it like the reference decoder's
     /// finish rule).
@@ -437,11 +450,11 @@ impl<const PADDED: bool> Walks for Rc<'_, PADDED> {
             r.norm();
             direct_step(&mut r.range, &mut r.code, &mut result);
         }
-        // lazippy's shipped direct-bits path parks the cursor at the end
-        // once it reads into the padding; mirror it so `consumed` agrees.
-        if r.cur > r.end {
-            r.cur = r.end;
-        }
+        // The pad-pulled cursor stays unclamped (matching lazippy's
+        // round-13 write-back): a read past the chunk's end leaves `cur >
+        // end` visible for the tail-zone probe's `reads_past_chunk_end`
+        // boundary, and the arithmetic agrees with the lazippy arm so the
+        // walk-level differential holds across padded test streams.
         r.store(self);
         result
     }
@@ -470,6 +483,16 @@ impl<const PADDED: bool> Walks for Rc<'_, PADDED> {
     #[inline(always)]
     fn clear_over_read(&mut self) {
         self.over_read = false;
+    }
+
+    #[inline(always)]
+    fn reads_past_chunk_end(&self) -> bool {
+        self.cur > self.end
+    }
+
+    #[inline(always)]
+    fn range_now(&self) -> u32 {
+        self.range
     }
 
     #[inline(always)]
@@ -567,6 +590,11 @@ impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
     }
 
     #[inline(always)]
+    fn reads_past_chunk_end(&self) -> bool {
+        self.rc.consumed() > self.end
+    }
+
+    #[inline(always)]
     fn bit(&mut self, p: &mut u16) -> u32 {
         self.rc.decode_bit(p)
     }
@@ -652,6 +680,11 @@ impl<'a, const FAN: bool> Walks for LazippyWalks<'a, FAN> {
     #[inline(always)]
     fn residual(&self) -> u32 {
         self.rc.code()
+    }
+
+    #[inline(always)]
+    fn range_now(&self) -> u32 {
+        self.rc.range()
     }
 }
 
