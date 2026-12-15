@@ -1186,3 +1186,43 @@ perf/{walk-state-thread, adjacent-state-thread, optimum-soa-full,
 optimum-state-pack, prelude-split, soa-price-shadow, window-fuse-draft}
 held unmerged with their no-go rows; zgate digests 079f5641ea265325 /
 11a244122ea57f88; the receipt S1–S31. Every claim carries its measure.
+
+## S32 — the S19 restructure's first artifact: the volume-row gather landed (2026-12-15)
+
+The gather branch = `lzippier perf/window-restructure-prep` @ ff68e48:
+`scripts/encode-campaign/window-gather.sh` (the instrumented census
+build via `-p sevenzippy --features lzma2,lazippier/enc-attr`, the zgate
+band, and the per-member counter rows grepped out — the counters print
+to the encode cell's stderr; the crust census tooling captures them).
+The gather receipts = `/tmp/pgorun/gather/gather_*.txt` (the certified
+pair's binary at lazy main + the flip; the enc-attr build's wall costs
+carry the counter overhead — the certified walls remain the S26 rows;
+the instrument walls are quoted here only for the gather).
+
+| member |采集 wall (instrumented) | N_WINDOWS/B | P_WALK/B | P_REP/B | P_NORM/B | P_LIT/B |
+|---|---:|---:|---:|---:|---:|---:|
+| nci | 10.57 s | 0.0210 | 0.0920 | 0.502 | 0.516 | 0.054 |
+| access.log | 6.78 s | 0.0270 | 0.0720 | 0.427 | 0.464 | 0.025 |
+| ecoli.fastq | 25.34 s | 0.0080 | 0.5070 | 1.507 | **3.721** | 0.377 |
+| data.sqlite | 41.71 s | 0.0130 | **0.9140** | **5.925** | 2.462 | 0.519 |
+
+**The gather's design finding (the measured instrument the restructure
+feeds):** the walk-parity classes (nci, access.log — every column at the
+twin's own per-row rates) = no restructure target; the residual's
+worst-class members carry their own per-event hot columns:
+**data.sqlite's rep sweeps (P_REP 5.93/B — 12× nci's) + walk loop
+(P_WALK 0.91/B — 10×)** and **ecoli's fresh-match sweep (P_NORM 3.72/B,
+P_REP 1.51/B)**. These are the exact rows the S19's full-window
+restructure would restructure — the per‑walked-position rep scans and
+the fresh-match walk — and they sit in the members the census reads
+worst (the 1.4–1.6 rows). The gate row: the restructure's own design
+work = algorithmic (the per-window walking class the S19 names), NOT a
+bounded code-shape layer: the five prior no-gos measured the shape
+class flat.
+
+The wall verdict on the gather: the instrument build's wall rows carry
+the counter overhead — the certified wall = the S26's 1.207/1.216 floor
+(the decode = 0.770–0.876 ours-faster on the same paired runs). The
+restructure's own candidate rows = future slices' gates riding this
+gather as their baseline; the campaign's number-gate = closed at the
+S28/S30 floor as written.
