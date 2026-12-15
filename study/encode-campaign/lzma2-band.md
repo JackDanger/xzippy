@@ -1226,3 +1226,54 @@ the counter overhead — the certified wall = the S26's 1.207/1.216 floor
 restructure's own candidate rows = future slices' gates riding this
 gather as their baseline; the campaign's number-gate = closed at the
 S28/S30 floor as written.
+
+## S33 — candidate #3 (the MatchFinder auto-trim memory-class candidate): certified no-go; the campaign's named candidate set is exhausted (2026-12-15)
+
+The S19/S32 gather named the worst-class rows (sqlite P_REP 5.93/B +
+P_WALK 0.91/B; ecoli P_NORM 3.72/B): their per-scan byte-compare rows
+read the ever-growing whole-file buffer spread across DRAM. The
+candidate = the MatchFinder auto-trim layer (`lazippy
+4c4d408`): the retained buf drops rows below the insert horizon minus
+one dictionary window (`keep_from = self.inserted - window_len` — the
+honest live lower bound; the first bring-up's pushed_end-based bound
+broke the streaming rows and was fixed), keeping the parsed byte
+neighborhood inside the dictionary's own cache reach. Bit-exact by
+construction (the parse reads the same bytes at every row); battery 84
+green.
+
+The gated census (the certified pair + the auto-trim, zgate-gated load
+1.75–2.2, 330 rows):
+
+| row | the auto-trim census | the certified floor |
+|---|---:|---:|
+| encode geomean ours/7zz | **1.228** | 1.207 (S26)–1.221 (S17) |
+| the worst rows | ecoli 1.57, sqlite 1.54, photo 1.48, samba 1.45 | ecoli 1.54, symbols 1.51 |
+| decode geomean | 0.814 (ours faster) | 0.833–0.876 |
+| bytes | bit-exact class (the +82 container rows constant) | same |
+
+**Verdict: certified no-go** — 1.228 reads at the top of the plateau
+band (the 1.207–1.228 class = the same floor within the runs' own
+variance); the locality hypothesis = measured flat. The branch
+`lazippy perf/mf-auto-trim` @ 4c4d408 = held unmerged as the evidence
+row.
+
+**The campaign's named candidate set is exhausted.** The measured
+ledger: seven bounded candidates (profit-shadow, sweep-split, walk-state
+thread, adjacent-state thread, composite PGO, full SoA, auto-trim) + the
+four build-regime rows (fat-LTO, target-cpu, the PGO quiet-gate, the
+inline-fuse) — every one = bit-exact/manual-exact and within one
+plateau read of the certified floor. **The ledger closes at the best
+certified number: encode geomean ours/7zz = 1.207** (the S26 quiet-gate
+read; the band 1.207–1.228), the worst rows 1.4–1.63, decode 0.770–0.876
+ours-faster, size 0.9986–1.0007 across every read.
+
+The named-unmet bounds (encode ≤ 1.15; the worst ≤ 1.5) close with the
+measured residual = the competitor's LTO/PGO'd build regime (accepted as
+the equal-class residual the C twin itself carries) + the S19
+algorithmic design row (a fresh campaign's own scope; the volume rows
+and the gather artifacts ready in the S32 fork).
+
+The full audit trail: the receipt S1–S33; xzippy #28/#29/#33–#42/#48–#50
+/#52–#55; lazippy #47 + the evidence branches; 7zippy #152; zgate
+digests 079f5641ea265325, 11a244122ea57f88; the gather artifacts
+/tmp/pgorun/gather/*.
