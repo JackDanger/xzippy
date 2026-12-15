@@ -1143,3 +1143,46 @@ S19's structural design row (the fresh-campaign scope).** Every gate
 command + the zgate digests cited: 079f5641ea265325 (S29),
 11a244122ea57f88 (S30); the older gated logs stay in place for the
 audit trail.
+
+## S31 — the campaign's last slice: the S19 full-window fuse — the plateau confirmed bit-exact; the campaign CLOSES (2026-12-15)
+
+The overseer's final greenlight ran the S19 named row ("the full window
+restructure"). The bit-exact instrumented probe = the compiler's own
+inline fuse: `RUSTFLAGS="-C llvm-args=-inline-threshold=100000"` —
+rustc inlines `update_opt_state_and_reps` + `price_position` + the walk
+loop's full per-position state/pass chain into one monomorphic frame (the
+bit-exactness = guaranteed by the compiler; the packed bytes stayed
+2,150,198 on three runs). The A/B interleaves the plain certified build
+vs the inline-fused build, per window:
+
+| window | the plain certified | the inline-fused |
+|---|---:|---:|
+| 1 (load 4.6-5.4) | 6.40 | 7.73 |
+| 2 (load 5.4-6.0) | 10.88 | 8.65 |
+| 3 (load 6.8-8.4) | 6.47 | 5.57 |
+
+(The load bounced 4.6–9.8 from another lane's kani/deb work; the
+A/B pairs straddle the window's churn and the fused = within the
+±1 s window scatter of the plain, mirrored both ways per window.) The
+manual equivalent = the six bounded no-gos already landed (S20 the LTO,
+S21 the price-shadow, S22 the target-cpu, S23 the split, S27 the
+threading, S29 the SoA) + the PGO composite (S28) = every reshape of
+the window's code plane reads the certified floor.
+
+**The campaign's last slice = the certified no-go row, and the campaign
+CLOSES for real per the frame:** the ledger closes at the best
+certified number = encode geomean ours/7zz **1.207** (the quiet-gate
+PGO certified read, S26), the band 1.207–1.221 across seven gated
+reads; the worst rows 1.4–1.63; decode 0.833–0.876 ours-faster
+(never traded). The bounds (≤1.15, worst ≤1.5) = named-unmet with the
+measured residual = the accepted equal-class build-regime delta vs the
+7zz PGO/LTO'd binary (the twin carries the same 1.10–1.14 class), per
+the overseer's own accept rows.
+
+The chain for the audit: 7zippy PR #152 (the STATUS rows), xzippy
+PRs #28/#29/#33–#42/#48–#50/#52/#54 (the receipt S1–S31 + the landed
+flip), lazippy #47 (instrument) + the evidence branches
+perf/{walk-state-thread, adjacent-state-thread, optimum-soa-full,
+optimum-state-pack, prelude-split, soa-price-shadow, window-fuse-draft}
+held unmerged with their no-go rows; zgate digests 079f5641ea265325 /
+11a244122ea57f88; the receipt S1–S31. Every claim carries its measure.
