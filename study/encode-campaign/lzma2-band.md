@@ -1063,3 +1063,51 @@ The structural campaign slice 2's status: the plateau confirmed on
 candidate #1; the slice's own esperan candidate set (the S19 design
 rows) = the next campaign's named scope — held here with every gate
 command cited.
+
+## S29 — the structural campaign slice 2 candidate #2: the full OptimumRows SoA — certified no-go (2026-12-15, zgate)
+
+The representative SoA layer ran with 2 rows: the price column alone (the
+S21 row) and now the ALL-hot-fields split (prices/back_prevs/back_prev2s/
+opt_prevs/opt_prev2s/reps/states/flags-as-bit-column) = the entry span
+dies entirely (8 columns × 4–16 KB each; the bools became a 2-bit flag
+column). Bit-exact by construction: the row values and write order match
+the replaced `Optimum` struct row-for-row; set1's stitch-flag slip caught
+and fixed in bring-up (flags clear on single-symbol rows); battery 84
+green; clippy+fmt clean. Proof branch: `lazippy perf/optimum-soa-full`,
+head e59ab3a (committed; held unmerged — a plateau row never ships).
+
+The certification now rides **zgate** (the fleet's quiet-gate runner, PR
+#189): `zgate census /tmp/pgorun/7z lzma2` gate-waits itself (load1 < 2.0
++ plateau + no cargo build), runs the pinned census env (the certified
+pair: 7zippy 85d2cfb + lazippier 744f6ee + lazippy e59ab3a), 3 reps, and
+writes the digest-stamped receipt:
+
+- receipt: `/tmp/fleet-tools/GATE/zgate-census-lzma2-1797315718.jsonl`
+- digest: **079f5641ea265325**
+- gate: OPEN load1 = 1.75; census 330 rows; repeat 3
+
+| row | the SoA zgate census (3 reps) | the certified plateau floor |
+|---|---:|---:|
+| encode geomean ours/7zz | **1.216** | 1.207–1.221 |
+| the worst rows | movie.mp4 1.56, ecoli 1.54, samba 1.51, sqlite 1.48 | ecoli 1.54, symbols 1.51, samba 1.60 |
+| decode geomean | 0.770 (ours faster) | 0.833–0.876 |
+| the size geomean | 1.0007 | 1.0007 |
+
+**Verdict: certified no-go** — 1.216 reads at the same 1.207–1.221
+plateau floor; the SoA's bit-exactness carries but the layout row adds
+nothing over the reference's own struct stride (the C's own COptimal =
+also the 36–40 B stride: the SoA's L1-neighborhood row has no reference
+counterpart to beat). The layout class = fully measured and closed
+(price-col shadow S21 + the full SoA S29 = the twin rows).
+
+**The structural campaign's candidate ledger after slice 2's two
+candidates:** (1) the walk-loop state threading (S27: plateau), (1b) the
+adjacent-state thread + PGO composite (S28: the floor 1.207–1.221), (2)
+the full SoA (S29: certified no-go). The S19/S21-named class = measured
+exhausted: every bounded layout/register/code-shape candidate = within
+one certified plateau read of the floor. The named candidates left =
+the S19's own original design rows only — the full parse-window
+restructure (pricing rewritten to walk the match set once per window
+instead of per walked position — the algorithmic shed) and the
+competitor's build-quality regime. Both = fresh-campaign scope with
+their own gates, held here at the certified floor.
