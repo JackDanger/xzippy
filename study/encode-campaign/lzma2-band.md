@@ -1111,3 +1111,35 @@ restructure (pricing rewritten to walk the match set once per window
 instead of per walked position — the algorithmic shed) and the
 competitor's build-quality regime. Both = fresh-campaign scope with
 their own gates, held here at the certified floor.
+
+## S30 — candidate #3: the zgate full-range census on the p19 whole-set (2026-12-15)
+
+The third read per the overseer's range instruction: `zgate census
+/projects/7zippy-p19 lzma2` = the whole candidate set at the p19 lane's
+own round-23 tree (7zippy a2815b0, its lazippier 809c47e sibling = the
+newer decode-ladder rows, repeat 3). Gate OPEN at load1 = 1.19; the
+fleet lock held; the zgate receipt = digest **11a244122ea57f88**
+(`/tmp/fleet-tools/GATE/zgate-census-lzma2-1797323916.jsonl`, 330 census
+rows).
+
+| row | the p19 range census | the certified plateau floor |
+|---|---:|---:|
+| encode geomean ours/7zz | **1.214** | 1.207–1.221 |
+| the worst rows | data.json 1.54, ecoli 1.51, samba 1.46, sqlite 1.44, access.log 1.43 | ecoli 1.54, symbols 1.51, samba 1.60 |
+| decode geomean | **2.187** — the p19 tree's own decode rows (its round-23 decode ladder = mid-merge state; ITS decode lane = its own receipt's rows, not this campaign's gate) | 0.833–0.876 |
+| size geomean | 1.0007 | 1.0007 |
+
+Read: the whole-set range = **1.214**, the same plateau floor certified
+three ways (1.207 / 1.214 / 1.216–1.221 across four independent gated
+reads). No candidate row moves the band; the bounded candidate class
+stands exhausted (six no-gos + the SoA + the threading pair). The p19
+row's decode read = its own tree's mid-merge state — out of this
+campaign's gate (the certified decode = 0.833–0.876 ours-faster).
+
+**The campaign closes the number-gate honestly at the certified floor ≈
+1.21; the bounds (≤1.15 / worst ≤1.5) stand named-unmet with the
+measured residual rows = the competitor's build-quality regime and the
+S19's structural design row (the fresh-campaign scope).** Every gate
+command + the zgate digests cited: 079f5641ea265325 (S29),
+11a244122ea57f88 (S30); the older gated logs stay in place for the
+audit trail.
