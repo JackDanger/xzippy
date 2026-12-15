@@ -342,11 +342,50 @@ pub fn decode_lzma1_streaming<W: std::io::Write>(
             "corrupted LZMA stream: range coder stream-end state is not zero".to_string(),
         ));
     }
+    // The trailing-fold rule (the LZMA2 walk's own round-10 C2 law, the
+    // round-24 r24-c rows): the reference decoder's finish folds ONE more
+    // trailing normalize at the stream end — the pristine pack's dead
+    // flush byte folds the code register to zero, while a flip in a
+    // byte the walk never consumed lands a nonzero folded state exactly
+    // where the reference refuses (the BCJ2 branch-stage class: the
+    // mixer's sub-stream decodes carry no eos marker, so the fold only
+    // rides the clean residual==0 end). The byte reads zero-padded past
+    // the pack (a fully-consumed stream folds its own register).
+    let consumed = Walks::consumed(&rc);
+    if range_walk_trailing_fold(&mut rc, consumed, input) != 0 {
+        w.finish().map_err(XzippyError::Io)?;
+        return Err(XzippyError::Backend1(
+            "corrupted LZMA stream: range coder trailing end state is not zero".to_string(),
+        ));
+    }
     // Flush the staging buffer BEFORE the end rule: the delivered prefix
     // rides the sink even when the end check refuses the run (the round-10
     // C2 rows deliver 7zz's FULL failing-run file set at the strict stop).
     w.finish().map_err(XzippyError::Io)?;
     Ok(())
+}
+
+/// One trailing range-normalization over the walk's unconsumed tail (the
+/// reference decoder's finish fold): when the code register sits
+/// mid-normalize (`range < TOP`), the fold reads the next packed byte
+/// (zero-padded — consumable streams fold their own register) into the
+/// code and shifts the range up. The returned code is the folded end
+/// state; a nonzero value is the flip class the reference refuses.
+fn range_walk_trailing_fold(
+    rc: &mut rc::LazippyWalks<'_, true>,
+    consumed: usize,
+    input: &[u8],
+) -> u32 {
+    if Walks::range_now(rc) < rc::TOP {
+        let b = if consumed < input.len() {
+            input[consumed]
+        } else {
+            0
+        };
+        Walks::residual(rc) << 8 | b as u32
+    } else {
+        Walks::residual(rc)
+    }
 }
 
 /// The LZMA1 route's error family: the backend carry re-labels onto the
@@ -846,6 +885,66 @@ mod tests {
         // No terminating 0x00.
 
         assert!(decode_7z(&stream, &[12], 100).is_err());
+    }
+
+    /// The trailing-fold rule on the LZMA1 streamed walk (the round-24
+    /// r24-c BCJ2 branch-stage class): the reference decoder's finish
+    /// folds ONE more trailing normalize at the stream end; the
+    /// encoder's flush guarantee keeps the pristine dead byte's fold at
+    /// zero, while a flip in a byte the walk never consumed lands a
+    /// nonzero folded end state — the reference refuses with Data Error
+    /// even though the decoded output stays byte-perfect.
+    ///
+    /// Those bytes are committed at `tests/lzma1-bcj2-branch-substream.lzma1`
+    /// (4,026 packed bytes = a real 7zz `-m3=LZMA:d=64k` BCJ2 branch
+    /// sub-stream): its decoded token stream completes at 0x0A60 bytes
+    /// leaving the final flush byte unconsumed (`range < TOP` at the
+    /// end), so the flipped byte only perturbs the fold — no writer-built
+    /// stream produces this shape because our encoder normalizes to the
+    /// TOP boundary at stream end.
+    #[test]
+    fn lzma1_unconsumed_trailing_flips_refuse_nonzero_fold() {
+        let stream = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/lzma1-bcj2-branch-substream.lzma1"
+        ));
+        const OUT_LEN: u64 = 9824;
+        let pristine: Vec<u8> = stream.to_vec();
+        let decoded_len = {
+            let mut out: Vec<u8> = Vec::new();
+            crate::decode::decode_lzma1_streaming(&pristine, 0x5d, 1 << 16, OUT_LEN, &mut out)
+                .expect("the pristine branch sub-stream decodes");
+            out.len() as u64
+        };
+        assert_eq!(decoded_len, OUT_LEN, "fixture content changed");
+
+        // The flip at the dead last byte: the decoded output stays
+        // byte-perfect, but the folded end state is nonzero — refuse.
+        let mut flipped = pristine.clone();
+        let dead = flipped.len() - 1;
+        flipped[dead] ^= 0x02;
+        let err = crate::decode::decode_lzma1_streaming(
+            &flipped,
+            0x5d,
+            1 << 16,
+            OUT_LEN,
+            &mut Vec::new(),
+        )
+        .expect_err("a flipped unconsumed trailing byte refuses at the fold");
+        assert!(
+            err.to_string()
+                .contains("range coder trailing end state is not zero"),
+            "unexpected error class: {err}"
+        );
+
+        // Zero-padded face: with the pristine last byte (0x00) the fold
+        // lands at zero — the reference accepts the stream. (The padded
+        // byte reads past the pack's flush; the fold consumes one byte,
+        // the reference's own finish shape.)
+        let mut padded = pristine.clone();
+        padded.push(0x00);
+        crate::decode::decode_lzma1_streaming(&padded, 0x5d, 1 << 16, OUT_LEN, &mut Vec::new())
+            .expect("a zero trailing byte folds to the clean state");
     }
 
     /// lzma-rust2's writer produces real chunk streams; the native decoder
