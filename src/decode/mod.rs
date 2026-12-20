@@ -324,6 +324,22 @@ pub fn decode_lzma1_streaming<W: std::io::Write>(
         // (the round-10 C2 rows' flush shape).
         match engine.decode_tail_symbol(&mut rc, &mut w) {
             Ok(true) if rc.residual() == 0 => {
+                // The `lzma:eos=on` solid final-pack-byte class (round-25):
+                // the marker landed clean, but the reference decoder's
+                // FINISHED_WITH_MARK law reads the flush's own tail byte
+                // before the code == 0 acceptance — the flip in the flush's
+                // last byte decodes byte-perfect output yet lands a nonzero
+                // folded register exactly where 7zz refuses Data Error
+                // (both builds row-for-row). The drain-fold below rides the
+                // same strict tail the non-eos arm's round-24 fold runs.
+                let consumed = Walks::consumed(&rc);
+                if range_walk_trailing_fold(&mut rc, consumed, input) != 0 {
+                    w.flush_on_err();
+                    return Err(XzippyError::Backend1(
+                        "corrupted LZMA stream: range coder stream-end state is not zero"
+                            .to_string(),
+                    ));
+                }
                 w.finish().map_err(XzippyError::Io)?;
                 return Ok(());
             }
@@ -1071,5 +1087,49 @@ mod tests {
             err.to_string().contains("corrupted input data"),
             "unexpected error class: {err}"
         );
+    }
+
+    /// The round-25 class: the LZMA1-with-EOS solid final pack byte.
+    ///
+    /// Recipe (7zz-crafted `-m0=lzma:lc=0:lp=4:pb=0:eos=on:d=64k`, one
+    /// 257-byte member, 77-byte pack): the STREAMED entry consumes the
+    /// whole pack. The reference decoder's FINISHED_WITH_MARK law reads
+    /// the flush's own tail byte before the code == 0 acceptance, so a
+    /// flip in the final pack byte decodes byte-perfect output yet lands
+    /// a nonzero folded register exactly where both 7zz builds refuse
+    /// Data Error (both builds row-for-row; ours accepted rc=0 pre-fix).
+    /// The walk's end rule: on the clean marker (`Ok(true) && residual
+    /// == 0`) the stream entry runs the trailing drain-fold and requires
+    /// the folded residual == 0.
+    #[test]
+    fn eos_solid_final_pack_byte_flip_refuses() {
+        // The pristine 77-byte LZMA1 pack (props 0x24 = lc0/lp4/pb0, dict
+        // clamps at 4096; unpacked 257).
+        const PRISTINE: [u8; 77] = [
+            0, 49, 98, 119, 15, 177, 71, 23, 230, 198, 166, 99, 142, 31, 62, 8, 180, 194, 156, 194,
+            207, 182, 20, 89, 103, 249, 134, 216, 175, 206, 66, 221, 186, 97, 56, 226, 216, 43,
+            229, 246, 104, 215, 189, 112, 57, 89, 137, 156, 155, 15, 82, 37, 48, 140, 24, 216, 206,
+            88, 80, 49, 199, 34, 116, 6, 93, 105, 159, 174, 231, 41, 168, 197, 255, 6, 195, 96, 0,
+        ];
+        {
+            let mut got = Vec::new();
+            decode_lzma1_streaming(&PRISTINE, 0x24, 0x10000, 257, &mut got)
+                .expect("the pristine eos pack decodes byte-perfect");
+            assert_eq!(got.len(), 257, "the pristine walk's declared span");
+        }
+        for offset in [75usize, 76] {
+            let mut flipped = PRISTINE;
+            flipped[offset] ^= 0x80;
+            let mut got = Vec::new();
+            let err = decode_lzma1_streaming(&flipped, 0x24, 0x10000, 257, &mut got)
+                .expect_err("the final-pack-byte flips refuse Data Error");
+            // The delivered prefix still rides the sink (the round-10 C2
+            // flush shape).
+            assert_eq!(got.len(), 257, "the full failing-run span delivered");
+            assert!(
+                err.to_string().contains("range coder stream-end"),
+                "unexpected error class: {err}"
+            );
+        }
     }
 }
